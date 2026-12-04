@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Raumplaner · Büro mit Inwerk-Möbeln</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="kopf">
+  <div class="marke">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 3h18v18H3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h7v9M14 3v6h7" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    <span>Raumplaner</span>
+  </div>
+  <input id="projektname" class="projektname" value="Neuer Raum" aria-label="Projektname" spellcheck="false">
+  <nav class="werkzeuge">
+    <button data-cmd="neu" title="Neuer Raum">Neu</button>
+    <button data-cmd="oeffnen" title="Gespeicherte Räume öffnen">Öffnen</button>
+    <button data-cmd="speichern" title="Im Browser speichern (Strg+S)">Speichern</button>
+    <span class="trenner"></span>
+    <button data-cmd="zurueck" title="Rückgängig (Strg+Z)" aria-label="Rückgängig">↶</button>
+    <button data-cmd="vor" title="Wiederholen (Strg+Y)" aria-label="Wiederholen">↷</button>
+    <span class="trenner"></span>
+    <div class="segment" role="tablist" aria-label="Ansicht">
+      <button data-ansicht="2d" class="aktiv">2D-Plan</button>
+      <button data-ansicht="geteilt">Geteilt</button>
+      <button data-ansicht="3d">3D</button>
+    </div>
+    <span class="trenner"></span>
+    <div class="menue">
+      <button data-cmd="exportmenue">Export ▾</button>
+      <div class="menue-liste" hidden>
+        <button data-cmd="druck">Druckansicht / PDF</button>
+        <button data-cmd="png2d">Grundriss als PNG</button>
+        <button data-cmd="png3d">3D-Bild als PNG</button>
+        <button data-cmd="csv">Stückliste als CSV</button>
+        <hr>
+        <button data-cmd="json">Projektdatei speichern (.json)</button>
+        <button data-cmd="import">Projektdatei laden …</button>
+      </div>
+    </div>
+  </nav>
+</header>
+
+<main class="arbeitsflaeche">
+  <aside class="katalog">
+    <div class="katalog-kopf">
+      <input id="suche" type="search" placeholder="Möbel suchen … z. B. „Lemgo“, „Rollcontainer“" aria-label="Möbel suchen">
+      <div id="gruppen" class="gruppen"></div>
+    </div>
+    <div id="sets" class="sets"></div>
+    <div id="produktliste" class="produktliste"></div>
+    <div id="katalogfuss" class="katalogfuss"></div>
+  </aside>
+
+  <section class="buehne" data-ansicht="2d">
+    <div class="pane pane-2d">
+      <canvas id="plan"></canvas>
+      <div class="plan-optionen">
+        <label><input type="checkbox" id="optRaster" checked> Raster</label>
+        <label><input type="checkbox" id="optMagnet" checked> Magnet</label>
+        <label><input type="checkbox" id="optMasse" checked> Maße</label>
+        <button id="einpassen" title="Ansicht einpassen">Einpassen</button>
+      </div>
+      <div id="leerhinweis" class="leerhinweis">
+        <strong>Raum ist leer.</strong>
+        Möbel links anklicken oder in den Plan ziehen. Raummaße rechts einstellen.
+      </div>
+    </div>
+    <div class="pane pane-3d">
+      <div id="ansicht3d" class="ansicht3d"></div>
+      <div class="kamera-optionen">
+        <button data-kamera="standard">Übersicht</button>
+        <button data-kamera="oben">Draufsicht</button>
+        <button data-kamera="auge">Augenhöhe</button>
+      </div>
+    </div>
+    <footer class="statuszeile">
+      <span id="statusPos">–</span>
+      <span id="statusInfo"></span>
+      <span class="tastenhilfe">Ziehen: verschieben · Doppelklick / R: drehen · Entf: löschen · Strg+D: duplizieren · Rechte Maustaste/Leertaste: Ansicht schieben · Mausrad: Zoom</span>
+    </footer>
+  </section>
+
+  <aside class="panel">
+    <div class="panel-tabs" role="tablist">
+      <button data-tab="eigenschaften" class="aktiv">Eigenschaften</button>
+      <button data-tab="stueckliste">Stückliste <span id="anzahlBadge" class="badge">0</span></button>
+    </div>
+    <div id="tab-eigenschaften" class="tab"></div>
+    <div id="tab-stueckliste" class="tab" hidden></div>
+  </aside>
+</main>
+
+<dialog id="dialog"></dialog>
+<input type="file" id="dateiwahl" accept=".json,application/json" hidden>
+
+<script src="data/katalog.js"></script>
+<script src="dist/app.js"></script>
+</body>
+</html>
