@@ -43,6 +43,7 @@ KATEGORIEN = [
   ("/akustikelemente/stellwaende/", "Akustik & Trennwände", "Stellwand", "panel", (1200, 50, 1600)),
   ("/akustikelemente/tischtrennwaende/", "Akustik & Trennwände", "Tischtrennwand", "deskpanel", (1600, 30, 400)),
   ("/raumsysteme/telefonzellen/", "Akustik & Trennwände", "Telefonbox", "booth", (1100, 1100, 2200)),
+  ("/bueroleuchten/buero-stehleuchten/", "Leuchten", "Stehleuchte", "floorlamp", (400, 400, 1900)),
   ("/buero-zubehoer/whiteboards/", "Zubehör", "Whiteboard", "board", (1500, 600, 1900)),
   ("/buero-zubehoer/garderobenstaender/", "Zubehör", "Garderobenständer", "coatstand", (500, 500, 1800)),
   ("/buero-zubehoer/kunstpflanzen/", "Zubehör", "Kunstpflanze", "plant", (500, 500, 1500)),
@@ -179,8 +180,50 @@ def listen_bilder(h):
         erg[m.group(1)] = img.group(1) if img else None
     return erg
 
+def _zahl(text, muster):
+    m = re.search(muster + r"[^:\d]{0,25}:?\s*(\d{1,2}\.\d{3}|\d{2,4})", text)
+    return int(m.group(1).replace(".", "")) if m else None
+
+def _erst(t, *muster):
+    for m in muster:
+        v = _zahl(t, m)
+        if v: return v
+    return None
+
+def _paar(t, muster):
+    """'Fuß: B 470 x T 500' oder 'Fuß: 500 x 225' -> (470, 500)"""
+    m = re.search(muster + r"\s*:?\s*(?:B\s*)?(\d{2,4})\s*x\s*(?:T\s*)?(\d{2,4})", t)
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+FUSS = r"(?:Stand)?[Ff]u(?:ß|ss)"
+def leuchte_masse(p):
+    """Stehleuchten: Grundfläche = Standfuß, Leuchtenkopf/Ausleger für die 3D-Darstellung."""
+    t = p.get("masseText", "")
+    fd = _erst(t, FUSS + r"-?\s*Durchmesser", r"Durchmesser (?:des )?" + FUSS, FUSS + r"\s*Ø", r"Bodenplatte\s*:?\s*Ø", r"Durchmesser Bodenplatte")
+    fb, ft = _paar(t, r"\b" + FUSS)
+    fb = fb or _erst(t, FUSS + r"-?[Bb]reite", r"Breite (?:Leuchten)?" + FUSS.replace("(?:Stand)?", "(?:Stand|Leuchten)?"))
+    ft = ft or _erst(t, FUSS + r"-?[Tt]iefe", r"Tiefe (?:Leuchten)?" + FUSS.replace("(?:Stand)?", "(?:Stand|Leuchten)?"))
+    h = _erst(t, r"Gesamthöhe", r"Höhe der Leuchte", r"Höhe Lampe", r"Höhe")
+    kl, kb = _paar(t, r"(?:Leuchten)?[Kk]opf")
+    kd = _erst(t, r"Leuchtenkopf-?\s*Durchmesser", r"Durchmesser Leuchtenkopf", r"Durchmesser Kopf", r"Lampenschirm\s*:?\s*Ø", r"Durchmesser Schirm")
+    kl = kl or _erst(t, r"Leuchtenkopf-?\s*Länge", r"Tiefe Leuchtenkopf", r"Ausleger(?:-|\s)Länge", r"Ausladung")
+    kb = kb or _erst(t, r"Leuchtenkopf-?\s*Breite", r"Breite Leuchtenkopf", r"Ausleger(?:-|\s)Breite")
+    if fd: fb = ft = fd
+    quelle = "Herstellerangabe"
+    if not fb:
+        fb = ft = 400; quelle = "Standfuß geschätzt (im Shop nicht angegeben)"
+    ft = ft or fb
+    p.update({"b": fb, "t": ft, "bMin": fb, "bMax": fb, "tMin": ft, "tMax": ft, "masseQuelle": quelle})
+    if h and h >= 800: p["h"] = h
+    p["rundKopf"] = bool(kd) and not kl
+    if kd and not kl: kl = kb = kd
+    p["kopfL"] = kl if kl and kl >= 80 else None
+    p["kopfB"] = kb if kb and kb >= 30 else None
+
 def nachbearbeiten(p):
     """Plausibilisierung nach Form"""
+    if p["form"] == "floorlamp":
+        leuchte_masse(p); return p
     if re.match(r"(Sideboard|Schrank|Regal)", p["name"]) and p["form"] in ("cornerdesk", "desk", "table"):
         p["form"] = "cabinet"; p["typ"] = "Sideboard"; p["gruppe"] = "Schränke & Container"
     if p["form"] == "cornerdesk" and p["t"] < 1000:
@@ -203,6 +246,24 @@ def neu_parsen():
         nachbearbeiten(p)
     ziel.write_text(json.dumps(k, ensure_ascii=False, indent=1))
     print("neu ausgewertet:", len(k["produkte"]), file=sys.stderr)
+
+def kategorie_nachladen(pfade):
+    """Nur bestimmte Kategorien (alle Produkte) abrufen und in katalog.json einfügen/ersetzen."""
+    ziel = Path(__file__).resolve().parent.parent / "data" / "katalog.json"
+    k = json.loads(ziel.read_text())
+    for pfad, gruppe, typ, form, std in [x for x in KATEGORIEN if x[0] in pfade]:
+        vorschau = listen_bilder(holen(BASE + pfad + "?n=48"))
+        k["produkte"] = [p for p in k["produkte"] if p["typ"] != typ]
+        for url, bild in vorschau.items():
+            time.sleep(0.6)
+            d = detail(url, std)
+            if not d: continue
+            if bild: d["bild"] = bild
+            m = re.search(r"/(\d+)/[^/]+$", url)
+            d.update({"id": m.group(1) if m else url, "gruppe": gruppe, "typ": typ, "form": form})
+            k["produkte"].append(nachbearbeiten(d))
+            print(f"  {d['b']}x{d['t']}x{d['h']} Kopf {d.get('kopfL')}x{d.get('kopfB')} {d['name'][:60]}", file=sys.stderr)
+    ziel.write_text(json.dumps(k, ensure_ascii=False, indent=1))
 
 def main():
     katalog, gesehen = [], set()
@@ -227,4 +288,6 @@ def main():
     print(f"{len(katalog)} Produkte -> {ziel}", file=sys.stderr)
 
 if __name__ == "__main__":
-    neu_parsen() if "--neu-parsen" in sys.argv else main()
+    if "--neu-parsen" in sys.argv: neu_parsen()
+    elif "--kategorie" in sys.argv: kategorie_nachladen(sys.argv[sys.argv.index("--kategorie") + 1:])
+    else: main()

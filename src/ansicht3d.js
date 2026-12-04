@@ -463,6 +463,26 @@ export class Ansicht3D {
         zyl(15, 20, blatt * 0.6, 0, topf + blatt * 0.3, 0, this.mat('#5b4632'), 6);
         break;
       }
+      case 'floorlamp': {
+        const rund = Math.abs(B - T) < 5;
+        if (rund) zyl(B / 2, B / 2, 20, 0, 10, 0, hm, 32); else box(B, 20, T, 0, 10, 0, hm);
+        const kopfH = 40;
+        zyl(16, 16, H - kopfH - 20, 0, 20 + (H - kopfH - 20) / 2, 0, hm, 12);
+        const licht = new THREE.MeshStandardMaterial({ color: '#fff6dc', emissive: '#ffe9b0', emissiveIntensity: 1.2 });
+        if (it.rundKopf || (!it.kopfL && !it.kopfB)) {
+          const d = it.kopfL || Math.max(B, T) * 0.9;
+          zyl(d / 2, d / 2 * 0.92, kopfH, 0, H - kopfH / 2, 0, hm, 32);
+          zyl(d / 2 * 0.85, d / 2 * 0.85, 4, 0, H - kopfH - 1, 0, licht, 32);
+          // Fluter: Lichtfläche nach oben
+          const oben = zyl(d / 2 * 0.85, d / 2 * 0.85, 4, 0, H + 1, 0, licht, 32); void oben;
+        } else {
+          const kl = it.kopfL || 600, kb = it.kopfB || 300;
+          box(kl, kopfH, kb, 0, H - kopfH / 2, 0, hm);
+          box(kl - 30, 4, Math.max(kb - 30, 10), 0, H - kopfH - 1, 0, licht);
+          box(kl - 30, 4, Math.max(kb - 30, 10), 0, H + 1, 0, licht);
+        }
+        break;
+      }
       case 'radiator': {
         const z0 = 0;
         for (let x = -B / 2 + 25; x < B / 2; x += 50) box(40, H, T - 20, x, z0 + H / 2, 0, hm);

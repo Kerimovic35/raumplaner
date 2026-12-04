@@ -60,6 +60,8 @@ export function palettenFuer(form) {
       return { haupt: ['Stoff', STOFFE], neben: ['Rahmen', GESTELLE] };
     case 'plant':
       return { haupt: ['Topf', DEKORE], neben: null };
+    case 'floorlamp':
+      return { haupt: ['Farbe', GESTELLE], neben: null };
     case 'door': case 'window': case 'column': case 'radiator':
       return { haupt: ['Farbe', DEKORE], neben: null };
     default:
@@ -70,7 +72,7 @@ export function palettenFuer(form) {
 const FARBWOERTER = [
   ['schwarz', 'Schwarz'], ['anthrazit', 'Anthrazit'], ['graphit', 'Graphit'], ['weiß', 'Weiß'], ['weiss', 'Weiß'],
   ['buche', 'Buche'], ['ahorn', 'Ahorn'], ['nussbaum', 'Nussbaum'], ['eiche', 'Eiche'], ['lichtgrau', 'Lichtgrau'],
-  ['grau', 'Lichtgrau'], ['blau', 'Blau'], ['rot', 'Rot'], ['grün', 'Grün'], ['orange', 'Orange'], ['beige', 'Beige'],
+  ['silber', 'Silber'], ['alu', 'Aluminium'], ['grau', 'Lichtgrau'], ['blau', 'Blau'], ['rot', 'Rot'], ['grün', 'Grün'], ['orange', 'Orange'], ['beige', 'Beige'],
 ];
 
 export function standardFarben(form, name = '') {
@@ -85,7 +87,7 @@ export function standardFarben(form, name = '') {
       chair: 'Schwarz', visitor: 'Anthrazit', stool: 'Schwarz', armchair: 'Grau', sofa: 'Grau',
       panel: 'Grau', deskpanel: 'Grau', booth: 'Grau', plant: 'Weiß', cabinet: 'Lichtgrau', shelf: 'Lichtgrau',
       container: 'Lichtgrau', counter: 'Weiß', door: 'Weiß', window: 'Weiß', column: 'Lichtgrau', radiator: 'Weiß',
-      board: 'Weiß', coatstand: 'Schwarz',
+      board: 'Weiß', coatstand: 'Schwarz', floorlamp: 'Silber',
     }[form] || 'Weiß';
   }
   let neben = null;

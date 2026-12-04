@@ -216,6 +216,23 @@ export class Plan2D {
         c.fillStyle = '#7aa866'; c.beginPath(); c.arc(0, 0, r * 0.3, 0, Math.PI * 2); c.fill(); c.stroke();
         break;
       }
+      case 'floorlamp': {
+        // Standfuß, Leuchtensäule und Leuchtenkopf (gestrichelt, hängt oben)
+        c.fillStyle = mischen(fuell, '#ffffff', 0.35);
+        if (Math.abs(it.b - it.t) < 5) { c.beginPath(); c.arc(0, 0, hb, 0, Math.PI * 2); c.fill(); c.stroke(); }
+        else rrect(-hb, -ht, it.b, it.t, 20);
+        if (it.kopfL || it.kopfB) {
+          const kl = it.kopfL || 300, kb = it.kopfB || kl;
+          c.fillStyle = 'rgba(255,214,102,.28)'; c.setLineDash([40, 30]);
+          c.beginPath();
+          if (it.rundKopf) c.arc(0, 0, kl / 2, 0, Math.PI * 2); else c.rect(-kl / 2, -kb / 2, kl, kb);
+          c.fill(); c.stroke(); c.setLineDash([]);
+        } else {
+          c.fillStyle = 'rgba(255,214,102,.25)'; c.beginPath(); c.arc(0, 0, Math.max(hb, ht) * 1.1, 0, Math.PI * 2); c.fill();
+        }
+        c.fillStyle = LINIE; c.beginPath(); c.arc(0, 0, 25, 0, Math.PI * 2); c.fill();
+        break;
+      }
       case 'door': {
         // Wandöffnung (Boden), Türblatt + Aufschlag in den Raum (+y)
         c.fillStyle = '#fff'; c.strokeStyle = 'transparent';
