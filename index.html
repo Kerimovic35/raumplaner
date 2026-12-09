@@ -65,7 +65,14 @@
         <label><input type="checkbox" id="optRaster" checked> Raster</label>
         <label><input type="checkbox" id="optMagnet" checked> Magnet</label>
         <label><input type="checkbox" id="optMasse" checked> Maße</label>
-        <button id="einpassen" title="Ansicht einpassen">Einpassen</button>
+        <span class="zoomgruppe" role="group" aria-label="Zoom">
+          <button id="zoomAus" title="Verkleinern (−)" aria-label="Verkleinern">−</button>
+          <button id="zoomWert" title="Einpassen (0)">100 %</button>
+          <button id="zoomEin" title="Vergrößern (+)" aria-label="Vergrößern">+</button>
+        </span>
+        <button id="zoomAuswahl" title="Auf Auswahl zoomen (F)">Auswahl</button>
+        <button id="einpassen" title="Ganzen Raum zeigen (0)">Einpassen</button>
+        <button id="raumBearbeiten" title="Raumform: Ecken verschieben, hinzufügen, löschen">Raum bearbeiten</button>
       </div>
       <div id="leerhinweis" class="leerhinweis">
         <strong>Raum ist leer.</strong>
@@ -78,12 +85,13 @@
         <button data-kamera="standard">Übersicht</button>
         <button data-kamera="oben">Draufsicht</button>
         <button data-kamera="auge">Augenhöhe</button>
+        <span class="zoomgruppe"><button id="zoom3dAus" aria-label="Verkleinern">−</button><button id="zoom3dEin" aria-label="Vergrößern">+</button></span>
       </div>
     </div>
     <footer class="statuszeile">
       <span id="statusPos">–</span>
       <span id="statusInfo"></span>
-      <span class="tastenhilfe">Ziehen: verschieben · Doppelklick / R: drehen · Entf: löschen · Strg+D: duplizieren · Rechte Maustaste/Leertaste: Ansicht schieben · Mausrad: Zoom</span>
+      <span class="tastenhilfe">Ziehen: verschieben · Doppelklick / R: drehen · Entf: löschen · Strg+D: duplizieren · Rechte Maustaste/Leertaste: Ansicht schieben · Mausrad / + −: Zoom</span>
     </footer>
   </section>
 

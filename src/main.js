@@ -3,7 +3,7 @@ import { Plan2D, fmtM, fmtCm } from './plan2d.js';
 import { Ansicht3D } from './ansicht3d.js';
 import { palettenFuer, BOEDEN, WAENDE } from './farben.js';
 import {
-  RAUMELEMENTE, WANDFORMEN, neuesProjekt, itemAusProdukt, Verlauf, neueUid, konflikte, huelle, ueberlappen,
+  RAUMELEMENTE, WANDFORMEN, STAPELBAR, ABLAGE, raumPunkte, raumFlaeche, raumNormalisieren, imRaum, ecken, aufsetzen, schwerkraft, rechteck, neuesProjekt, itemAusProdukt, Verlauf, neueUid, konflikte, huelle, ueberlappen,
   alleProjekte, projektSpeichern, projektLoeschen, autoSpeichern, autoLaden, anWandAusrichten, arbeitsplaetze, klemme,
 } from './zustand.js';
 
@@ -16,6 +16,23 @@ const KATALOG = window.INWERK_KATALOG || { produkte: [], stand: '' };
 const PRODUKTE = [...KATALOG.produkte, ...RAUMELEMENTE];
 const produktNachId = new Map(PRODUKTE.map(p => [String(p.id), p]));
 const GRUPPEN = ['Alle', ...new Set(KATALOG.produkte.map(p => p.gruppe)), 'Raumelemente'];
+
+// Grundformen für Räume (Punkte im Uhrzeigersinn, Ursprung oben links)
+const RAUMFORMEN = {
+  rechteck: { name: 'Rechteck', pkte: (b, t) => rechteck(b, t) },
+  l: { name: 'L-Form', pkte: (b, t) => [[0, 0], [b * 0.6, 0], [b * 0.6, t * 0.45], [b, t * 0.45], [b, t], [0, t]] },
+  u: { name: 'U-Form', pkte: (b, t) => [[0, 0], [b * 0.35, 0], [b * 0.35, t * 0.4], [b * 0.65, t * 0.4], [b * 0.65, 0], [b, 0], [b, t], [0, t]] },
+  t: { name: 'T-Form', pkte: (b, t) => [[0, 0], [b, 0], [b, t * 0.45], [b * 0.7, t * 0.45], [b * 0.7, t], [b * 0.3, t], [b * 0.3, t * 0.45], [0, t * 0.45]] },
+  schraeg: { name: 'Schräge Ecke', pkte: (b, t) => [[0, 0], [b * 0.72, 0], [b, t * 0.32], [b, t], [0, t]] },
+  nische: { name: 'Mit Nische', pkte: (b, t) => [[0, 0], [b, 0], [b, t], [b * 0.62, t], [b * 0.62, t * 0.82], [b * 0.38, t * 0.82], [b * 0.38, t], [0, t]] },
+};
+const rund50 = v => Math.round(v / 50) * 50;
+function raumFormPunkte(art, b, t) { return (RAUMFORMEN[art] || RAUMFORMEN.rechteck).pkte(b, t).map(([x, y]) => [rund50(x), rund50(y)]); }
+const FORM_ICONS = {
+  rechteck: 'M3 3h18v14H3z', l: 'M3 3h11v6h7v8H3z', u: 'M3 3h6v6h6V3h6v14H3z', t: 'M3 3h18v6h-5v8H8V9H3z',
+  schraeg: 'M3 3h13l5 5v9H3z', nische: 'M3 3h18v14h-6v-3H9v3H3z',
+};
+const formIcon = art => `<svg viewBox="0 0 24 20" width="26" height="22" aria-hidden="true"><path d="${FORM_ICONS[art]}" fill="currentColor" fill-opacity=".12" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 
 class App {
   constructor() {
@@ -53,6 +70,31 @@ class App {
     }
     this.statusInfo();
   }
+  // nach Änderungen an der Raumform: Ursprung normalisieren, Wandelemente neu ausrichten
+  raumGeaendert() {
+    const r = this.projekt.raum;
+    const [mx, my] = raumNormalisieren(r, this.projekt.items);
+    this.plan.ox += mx * this.plan.skala; this.plan.oy += my * this.plan.skala;
+    for (const it of this.projekt.items) if (WANDFORMEN.has(it.form)) anWandAusrichten(it, r);
+    schwerkraft(this.projekt.items);
+    this.geaendert(true);
+  }
+  raumFormSetzen(art) {
+    const r = this.projekt.raum;
+    r.punkte = raumFormPunkte(art, r.b, r.t);
+    this.raumGeaendert();
+    this.plan.einpassen();
+  }
+  zoomAnzeige() { const el = $('#zoomWert'); if (el) el.textContent = this.plan.zoomProzent() + ' %'; }
+  raumModusSetzen(an) {
+    this.plan.raumModus = an;
+    if (an) this.auswahl.clear();
+    $('#raumBearbeiten')?.classList.toggle('aktiv', an);
+    $('#raumBearbeiten') && ($('#raumBearbeiten').textContent = an ? 'Fertig' : 'Raum bearbeiten');
+    $('.pane-2d').classList.toggle('raum-modus', an);
+    this.plan.zeichnen(); this.panelZeichnen();
+  }
+
   d3Planen() {
     if (this.d3Timer) return;
     this.d3Timer = requestAnimationFrame(() => { this.d3Timer = null; this.d3.aufbauen(); });
@@ -81,18 +123,43 @@ class App {
     const p = produktNachId.get(String(id));
     if (!p) return null;
     const r = this.projekt.raum;
-    if (x == null) { // freien Platz nahe der Mitte suchen
-      [x, y] = this.freierPlatz(p);
+    let stapeln = x != null; // abgelegt per Drag & Drop: auf Tisch/Schrank darunter stellen
+    if (x == null) {
+      const g = this.gewaehlt();
+      // Deko/Schrank anklicken, während ein Tisch oder Schrank ausgewählt ist: obendrauf stellen
+      const deko = ['plant', 'vase', 'monitor', 'desklamp', 'binders'].includes(p.form) && p.h < 1000;
+      if (STAPELBAR.has(p.form) && deko && g.length === 1 && ABLAGE.has(g[0].form) && g[0].form !== 'rug' && p.b <= g[0].b + 50 && p.t <= g[0].t + 50) {
+        [x, y] = [g[0].x, g[0].y]; rot = g[0].rot; stapeln = true;
+      } else [x, y] = this.freierPlatz(p); // freien Platz nahe der Mitte suchen
     }
     const it = itemAusProdukt(p, x, y, rot);
+    if (it.raumhoch) it.h = r.h;
     if (WANDFORMEN.has(it.form)) anWandAusrichten(it, r);
     else {
       const h = huelle(it);
       it.x += Math.max(0, -h.x0) - Math.max(0, h.x1 - r.b);
       it.y += Math.max(0, -h.y0) - Math.max(0, h.y1 - r.t);
+      if (stapeln) {
+        aufsetzen(it, this.projekt.items);
+        // auf der Ablage einen freien Platz suchen, damit Deko nicht ineinander steht
+        const basis = this.gewaehlt()[0];
+        if (it.z > 0 && basis && basis.x === x) {
+          const r0 = basis.rot * Math.PI / 180, ux = Math.cos(r0), uy = Math.sin(r0), vx = -Math.sin(r0), vy = Math.cos(r0);
+          const mb = Math.max(0, basis.b / 2 - it.b / 2 - 20), mt = Math.max(0, basis.t / 2 - it.t / 2 - 20);
+          const plaetze = [[0, 0], [-mb, -mt], [mb, -mt], [-mb, 0], [mb, 0], [-mb / 2, -mt], [mb / 2, -mt], [0, -mt], [-mb, mt], [mb, mt]];
+          const gleicheEbene = this.projekt.items.filter(o => o !== it && Math.abs((o.z || 0) - it.z) < 3);
+          for (const [a, b2] of plaetze) {
+            const kand = { ...it, x: x + ux * a + vx * b2, y: y + uy * a + vy * b2 };
+            if (!gleicheEbene.some(o => ueberlappen(kand, o, 2))) { it.x = kand.x; it.y = kand.y; break; }
+          }
+        }
+      }
     }
     this.projekt.items.push(it);
-    if (auswaehlen) { this.auswahl = new Set([it.uid]); }
+    // nach dem Abstellen auf ein ausgewähltes Möbel bleibt dieses ausgewählt (weitere Deko lässt sich direkt dazustellen)
+    const basisBleibt = stapeln && x != null && this.gewaehlt().length === 1 && ABLAGE.has(this.gewaehlt()[0].form) && it.z > 0 && this.gewaehlt()[0].x === x;
+    if (auswaehlen && !basisBleibt) { this.auswahl = new Set([it.uid]); }
+    if (basisBleibt) this.toast(`${it.name} steht jetzt auf ${this.gewaehlt()[0].name}`);
     this.geaendert(true);
     this.knoepfe();
     return it;
@@ -103,11 +170,13 @@ class App {
     const probe = { b: p.b + 100, t: p.t + 100, rot: 0, z: 0, h: p.h, form: 'probe' };
     const andere = this.projekt.items.filter(i => !WANDFORMEN.has(i.form) || i.form === 'radiator');
     const kandidaten = [];
-    for (let y = p.t / 2 + 200; y <= r.t - p.t / 2; y += 250) for (let x = p.b / 2 + 200; x <= r.b - p.b / 2; x += 250) kandidaten.push([x, y]);
+    for (let y = p.t / 2 + 200; y <= r.t - p.t / 2; y += 250) for (let x = p.b / 2 + 200; x <= r.b - p.b / 2; x += 250) {
+      if (ecken({ x, y, b: p.b + 100, t: p.t + 100, rot: 0 }).every(([ex, ey]) => imRaum(r, ex, ey))) kandidaten.push([x, y]);
+    }
     kandidaten.sort((a, b) => Math.hypot(a[0] - r.b / 2, a[1] - r.t / 2) - Math.hypot(b[0] - r.b / 2, b[1] - r.t / 2));
     for (const [x, y] of kandidaten) {
       Object.assign(probe, { x, y });
-      if (!andere.some(o => ueberlappen(probe, o, 0))) return [x, y];
+      if (!andere.some(o => ueberlappen(probe, o, 0) && (o.z || 0) < 50)) return [x, y];
     }
     return [r.b / 2, r.t / 2];
   }
@@ -115,12 +184,14 @@ class App {
   loeschen() {
     if (!this.auswahl.size) return;
     this.projekt.items = this.projekt.items.filter(i => !this.auswahl.has(i.uid));
+    schwerkraft(this.projekt.items); // was darauf stand, fällt herunter
     this.auswahl.clear(); this.geaendert(true); this.knoepfe();
   }
   duplizieren() {
     const neu = this.gewaehlt().map(i => ({ ...i, uid: neueUid(), x: i.x + 300, y: i.y + 300 }));
     for (const n of neu) if (WANDFORMEN.has(n.form)) anWandAusrichten(n, this.projekt.raum);
     this.projekt.items.push(...neu);
+    for (const n of neu) if (n.gestapelt) aufsetzen(n, this.projekt.items, new Set([n.uid]));
     this.auswahl = new Set(neu.map(n => n.uid)); this.geaendert(true); this.knoepfe();
   }
   drehen(grad) {
@@ -204,6 +275,13 @@ class App {
     $('#optMagnet').addEventListener('change', e => { this.plan.magnet = e.target.checked; });
     $('#optMasse').addEventListener('change', e => { this.plan.masse = e.target.checked; this.plan.zeichnen(); });
     $('#einpassen').addEventListener('click', () => this.plan.einpassen());
+    $('#zoomEin').addEventListener('click', () => this.plan.zoomSchritt(1));
+    $('#zoomAus').addEventListener('click', () => this.plan.zoomSchritt(-1));
+    $('#zoomWert').addEventListener('click', () => this.plan.einpassen());
+    $('#zoomAuswahl').addEventListener('click', () => this.plan.zoomAufAuswahl());
+    $('#raumBearbeiten').addEventListener('click', () => this.raumModusSetzen(!this.plan.raumModus));
+    $('#zoom3dEin').addEventListener('click', () => this.d3.zoom(0.75));
+    $('#zoom3dAus').addEventListener('click', () => this.d3.zoom(1 / 0.75));
     document.addEventListener('click', () => { document.querySelector('.menue-liste').hidden = true; });
     $('#dateiwahl').addEventListener('change', e => this.importieren(e.target.files[0]));
 
@@ -224,7 +302,11 @@ class App {
       }
       if (strg && e.key.toLowerCase() === 'a') { e.preventDefault(); this.auswahl = new Set(this.projekt.items.map(i => i.uid)); this.auswahlGeaendert(); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.loeschen(); return; }
-      if (e.key === 'Escape') { this.auswahl.clear(); this.auswahlGeaendert(); return; }
+      if (e.key === 'Escape') { if (this.plan.raumModus) { this.raumModusSetzen(false); return; } this.auswahl.clear(); this.auswahlGeaendert(); return; }
+      if (!strg && (e.key === '+' || e.key === '=')) { this.ansicht === '3d' ? this.d3.zoom(0.75) : this.plan.zoomSchritt(1); return; }
+      if (!strg && e.key === '-') { this.ansicht === '3d' ? this.d3.zoom(1 / 0.75) : this.plan.zoomSchritt(-1); return; }
+      if (!strg && e.key === '0') { this.plan.einpassen(); return; }
+      if (!strg && e.key.toLowerCase() === 'f') { this.plan.zoomAufAuswahl(); return; }
       if (e.key.toLowerCase() === 'r') { this.drehen(e.shiftKey ? -90 : 90); return; }
       const schritt = e.shiftKey ? 100 : 10;
       const pf = { ArrowLeft: [-schritt, 0], ArrowRight: [schritt, 0], ArrowUp: [0, -schritt], ArrowDown: [0, schritt] }[e.key];
@@ -363,18 +445,34 @@ class App {
 
   raumPanel() {
     const r = this.projekt.raum, p = this.projekt;
-    const flaeche = r.b * r.t / 1e6;
+    const flaeche = raumFlaeche(r) / 1e6;
     const ap = arbeitsplaetze(p);
     const minFl = ap ? 8 + (ap - 1) * 6 : 0;
     const ok = flaeche >= minFl;
+    const pk = raumPunkte(r);
+    const modus = this.plan.raumModus;
     return `
       <section class="block">
         <h2>Raum</h2>
+        <div class="raumformen" role="group" aria-label="Raumform">
+          ${Object.entries(RAUMFORMEN).map(([k, f]) => `<button data-raumform="${k}" title="${f.name}">${formIcon(k)}<span>${f.name}</span></button>`).join('')}
+        </div>
         <div class="feldreihe drei">
           <label>Breite<span class="einheit-feld"><input type="number" data-raum="b" value="${(r.b / 1000).toFixed(2)}" step="0.05" min="1" max="60"><i>m</i></span></label>
           <label>Tiefe<span class="einheit-feld"><input type="number" data-raum="t" value="${(r.t / 1000).toFixed(2)}" step="0.05" min="1" max="60"><i>m</i></span></label>
           <label>Höhe<span class="einheit-feld"><input type="number" data-raum="h" value="${(r.h / 1000).toFixed(2)}" step="0.05" min="2" max="8"><i>m</i></span></label>
         </div>
+        <button data-akt-raum="modus" class="${modus ? 'primaer' : ''} breit">${modus ? 'Ecken bearbeiten beenden' : 'Ecken und Wände bearbeiten'}</button>
+        ${modus ? `<p class="hinweis">Quadrat ziehen = Ecke verschieben · ＋ auf einer Wand = neue Ecke · Doppelklick auf Ecke = löschen · Alt = ohne Einrasten.</p>` : ''}
+        <details class="ecken" ${modus ? 'open' : ''}>
+          <summary>Ecken (${pk.length}) – Maße in cm</summary>
+          <table class="eckliste"><thead><tr><th>#</th><th>X</th><th>Y</th><th></th></tr></thead><tbody>
+          ${pk.map(([x, y], i) => `<tr><td>${i + 1}</td>
+            <td><input type="number" data-ecke="${i}" data-achse="0" value="${mmInCm(x)}" step="5" aria-label="Ecke ${i + 1} X"></td>
+            <td><input type="number" data-ecke="${i}" data-achse="1" value="${mmInCm(y)}" step="5" aria-label="Ecke ${i + 1} Y"></td>
+            <td>${pk.length > 3 ? `<button class="klein gefahr" data-ecke-weg="${i}" aria-label="Ecke ${i + 1} löschen">×</button>` : ''}</td></tr>`).join('')}
+          </tbody></table>
+        </details>
         <label>Bodenbelag
           <select data-raum="boden">${Object.keys(BOEDEN).map(k => `<option ${k === r.boden ? 'selected' : ''}>${k}</option>`).join('')}</select>
         </label>
@@ -400,6 +498,8 @@ class App {
           <li>Möbel ziehen zum Verschieben – sie rasten an Wänden und anderen Möbeln ein (Alt = frei).</li>
           <li>Runder Griff = drehen, blaue Quadrate = Breite/Tiefe ändern (bei konfigurierbaren Modellen).</li>
           <li>Rahmen aufziehen oder Umschalt+Klick für Mehrfachauswahl.</li>
+          <li>Deko, Pflanzen oder Schränke auf Tische/Schränke ziehen = stapeln. Wer darunter steht, nimmt sie beim Verschieben mit.</li>
+          <li>Zoom: Mausrad, ＋/− oder Tasten + − 0, „F“ = auf Auswahl.</li>
           <li>„3D“ oder „Geteilt“ oben für die räumliche Ansicht.</li>
         </ul>
       </section>`;
@@ -447,8 +547,13 @@ class App {
           <button data-akt="links">⟲ 90°</button><button data-akt="rechts">⟳ 90°</button>
           ${it.form === 'cornerdesk' ? `<button data-akt="spiegeln">${it.gespiegelt ? 'Ecke rechts' : 'Ecke links'} ⇄</button>` : ''}
         </div>`}
-        ${it.form === 'deskpanel' || it.form === 'board' ? `<label>Höhe über Boden<span class="einheit-feld"><input type="number" data-feld="z" value="${mmInCm(it.z || 0)}" step="1"><i>cm</i></span></label>` : ''}
+        ${wand ? '' : `<div class="feldreihe zwei-knopf">
+          <label>Höhe über Boden<span class="einheit-feld"><input type="number" data-feld="z" value="${mmInCm(it.z || 0)}" step="1"><i>cm</i></span></label>
+          ${(it.z || 0) > 0 ? '<button data-akt="boden">Auf den Boden</button>' : (STAPELBAR.has(it.form) ? '<span class="hinweis-klein">Auf Tisch/Schrank ziehen zum Stapeln</span>' : '')}
+        </div>`}
+        ${it.gestapelt ? '<p class="hinweis gut">Steht auf einem anderen Möbel und wandert mit ihm mit.</p>' : ''}
       </section>
+      ${this.bauteilOptionen(it)}
       <section class="block">
         <h3>${esc(pal.haupt[0])} <small>${esc(it.farbe)}</small></h3>
         ${swatches('farbe', pal.haupt[1], it.farbe)}
@@ -459,6 +564,41 @@ class App {
         <button data-akt="duplizieren">Duplizieren</button>
         <button data-akt="loeschen" class="gefahr">Entfernen</button>
       </section>`;
+  }
+
+  bauteilOptionen(it) {
+    if (it.form === 'door') return `
+      <section class="block">
+        <h3>Tür</h3>
+        <label>Art
+          <select data-opt="variante">${[['', 'Drehtür'], ['glas', 'Glastür'], ['schiebe', 'Schiebetür'], ['offen', 'Durchgang ohne Tür']]
+            .map(([v, n]) => `<option value="${v}" ${(it.variante || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        </label>
+        <div class="knopfreihe">
+          <button data-opt-schalter="zweifl" class="${it.zweifl ? 'aktiv' : ''}">2-flüglig</button>
+          <button data-opt-schalter="gespiegelt">Anschlag ${it.gespiegelt ? 'rechts' : 'links'} ⇄</button>
+          <button data-opt-schalter="aussen">Öffnet nach ${it.aussen ? 'außen' : 'innen'} ⇅</button>
+        </div>
+      </section>`;
+    if (it.form === 'window') return `
+      <section class="block">
+        <h3>Fenster</h3>
+        <div class="feldreihe drei">
+          <label>Flügel<input type="number" data-opt="fluegel" value="${it.fluegel || Math.max(1, Math.round(it.b / 1000))}" min="1" max="12" step="1"></label>
+        </div>
+        <div class="knopfreihe">
+          <button data-opt-schalter="tuerFenster" class="${it.tuerFenster ? 'aktiv' : ''}">Als Fenstertür</button>
+          <button data-opt-preset="bodentief">Bodentief</button>
+          <button data-opt-preset="normal">Brüstung 85 cm</button>
+          <button data-opt-preset="oberlicht">Oberlicht</button>
+        </div>
+      </section>`;
+    if (it.form === 'column') return `
+      <section class="block"><h3>Stütze</h3><div class="knopfreihe">
+        <button data-opt-schalter="rund" class="${it.rund ? 'aktiv' : ''}">Rund</button>
+        <button data-opt-schalter="raumhoch" class="${it.raumhoch ? 'aktiv' : ''}">Raumhoch</button>
+      </div></section>`;
+    return '';
   }
 
   mehrfachPanel(g) {
@@ -481,11 +621,27 @@ class App {
       const k = el.dataset.raum, r = this.projekt.raum;
       if (['b', 't', 'h'].includes(k)) {
         const v = parseFloat(el.value); if (!(v > 0)) return;
-        r[k] = Math.round(klemme(v, k === 'h' ? 2 : 1, 60) * 1000);
-        for (const it of this.projekt.items) if (WANDFORMEN.has(it.form)) anWandAusrichten(it, r);
-        this.plan.eingepasst = false; this.plan.groesse();
+        const neu = Math.round(klemme(v, k === 'h' ? 2 : 1, 60) * 1000);
+        if (k === 'h') { r.h = neu; for (const it of this.projekt.items) if (it.raumhoch) it.h = neu - (it.z || 0); this.geaendert(true); return; }
+        // Breite/Tiefe: Raumform proportional strecken
+        const f = neu / (r[k] || neu), achse = k === 'b' ? 0 : 1;
+        r.punkte = raumPunkte(r).map(q => { const n = [...q]; n[achse] = q[achse] * f; return n; });
+        this.raumGeaendert();
+        this.plan.einpassen();
+        return;
       } else r[k] = el.value;
       this.geaendert(true);
+    }));
+    box.querySelectorAll('[data-raumform]').forEach(b => b.addEventListener('click', () => this.raumFormSetzen(b.dataset.raumform)));
+    box.querySelector('[data-akt-raum="modus"]')?.addEventListener('click', () => this.raumModusSetzen(!this.plan.raumModus));
+    box.querySelectorAll('[data-ecke]').forEach(el => el.addEventListener('change', () => {
+      const v = parseFloat(el.value); if (Number.isNaN(v)) return;
+      raumPunkte(this.projekt.raum)[+el.dataset.ecke][+el.dataset.achse] = v * 10;
+      this.raumGeaendert(); this.plan.einpassen();
+    }));
+    box.querySelectorAll('[data-ecke-weg]').forEach(b => b.addEventListener('click', () => {
+      const pk = raumPunkte(this.projekt.raum); if (pk.length <= 3) return;
+      pk.splice(+b.dataset.eckeWeg, 1); this.raumGeaendert(); this.plan.einpassen();
     }));
     const it = g.length === 1 ? g[0] : null;
     box.querySelectorAll('[data-feld]').forEach(el => el.addEventListener('change', () => {
@@ -496,6 +652,8 @@ class App {
       else v = v * 10;
       if (k === 'b' || k === 't' || k === 'h') v = Math.max(v, 10);
       it[k] = v;
+      if (k === 'z') { it.gestapelt = false; if (it.raumhoch) it.h = Math.max(100, this.projekt.raum.h - v); }
+      if (k === 'h' && it.raumhoch) it.raumhoch = false;
       if (WANDFORMEN.has(it.form) && (k === 'x' || k === 'y' || k === 'b')) anWandAusrichten(it, this.projekt.raum);
       this.geaendert(true);
     }));
@@ -508,7 +666,29 @@ class App {
         links: () => this.drehen(-90), rechts: () => this.drehen(90),
         duplizieren: () => this.duplizieren(), loeschen: () => this.loeschen(),
         spiegeln: () => { it.gespiegelt = !it.gespiegelt; this.geaendert(true); },
+        boden: () => { it.z = 0; it.gestapelt = false; this.geaendert(true); },
       })[b.dataset.akt]();
+    }));
+    box.querySelectorAll('[data-opt]').forEach(el => el.addEventListener('change', () => {
+      if (!it) return;
+      it[el.dataset.opt] = el.type === 'number' ? Math.max(1, parseInt(el.value, 10) || 1) : (el.value || null);
+      this.geaendert(true);
+    }));
+    box.querySelectorAll('[data-opt-schalter]').forEach(b => b.addEventListener('click', () => {
+      if (!it) return;
+      const k = b.dataset.optSchalter; it[k] = !it[k];
+      if (k === 'zweifl' && it.zweifl && it.b < 1400) it.b = 1760;
+      if (k === 'raumhoch' && it.raumhoch) it.h = this.projekt.raum.h - (it.z || 0);
+      if (WANDFORMEN.has(it.form)) anWandAusrichten(it, this.projekt.raum);
+      this.geaendert(true);
+    }));
+    box.querySelectorAll('[data-opt-preset]').forEach(b => b.addEventListener('click', () => {
+      if (!it) return;
+      const rh = this.projekt.raum.h;
+      ({ bodentief: () => { it.z = 50; it.h = Math.min(2250, rh - 200); },
+         normal: () => { it.z = 850; it.h = Math.min(1400, rh - 1100); },
+         oberlicht: () => { it.h = 500; it.z = Math.max(0, Math.min(2050, rh - 700)); } })[b.dataset.optPreset]();
+      this.geaendert(true);
     }));
   }
 
@@ -607,7 +787,7 @@ class App {
         <style>body{font:13px/1.45 system-ui,sans-serif;color:#222;margin:24px}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 12px;color:#555}
         img{width:100%;border:1px solid #ddd;margin:8px 0 16px}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:5px 6px;text-align:left;vertical-align:top}
         .z{text-align:right;white-space:nowrap}small{color:#666;display:block}tfoot td{font-weight:700}@media print{.seite{page-break-before:always}}</style></head><body>
-        <h1>${esc(this.projekt.name)}</h1><p>Raum ${fmtM(r.b)} × ${fmtM(r.t)} (${(r.b * r.t / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 2 })} m²), Raumhöhe ${fmtM(r.h)} · ${arbeitsplaetze(this.projekt)} Arbeitsplätze · erstellt ${new Date().toLocaleDateString('de-DE')}</p>
+        <h1>${esc(this.projekt.name)}</h1><p>Raum ${fmtM(r.b)} × ${fmtM(r.t)} (${(raumFlaeche(r) / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 2 })} m²), Raumhöhe ${fmtM(r.h)} · ${arbeitsplaetze(this.projekt)} Arbeitsplätze · erstellt ${new Date().toLocaleDateString('de-DE')}</p>
         <img src="${plan}" alt="Grundriss"><img src="${bild3d}" alt="3D-Ansicht">
         <h2 class="seite">Stückliste</h2><table><thead><tr><th>Anz.</th><th>Artikel</th><th class="z">Einzel ab</th><th class="z">Summe</th></tr></thead><tbody>
         ${liste.map(z => `<tr><td>${z.anzahl}×</td><td>${esc(z.name)}<small>${esc(z.lieferant)}${z.hersteller && z.hersteller !== z.lieferant ? ' / ' + esc(z.hersteller) : ''} · ${esc(z.typ)} · ${mmInCm(z.b)}×${mmInCm(z.t)}×${mmInCm(z.h)} cm · ${esc(z.farbe)}${z.gestell ? ' / ' + esc(z.gestell) : ''}${z.url ? ' · ' + esc(z.url) : ''}</small></td><td class="z">${z.preis ? euro(z.preis) : 'auf Anfrage'}</td><td class="z">${z.preis ? euro(z.preis * z.anzahl) : '–'}</td></tr>`).join('')}
@@ -643,6 +823,9 @@ class App {
         <label>Tiefe<span class="einheit-feld"><input name="t" type="number" value="4.5" step="0.05" min="1" max="60" required><i>m</i></span></label>
         <label>Höhe<span class="einheit-feld"><input name="h" type="number" value="2.8" step="0.05" min="2" max="8" required><i>m</i></span></label>
       </div>
+      <fieldset class="vorlagen raumform-wahl"><legend>Raumform</legend>
+        ${Object.entries(RAUMFORMEN).map(([k, f], i) => `<label class="form-kachel"><input type="radio" name="form" value="${k}" ${i ? '' : 'checked'}>${formIcon(k)}<span>${f.name}</span></label>`).join('')}
+      </fieldset>
       <fieldset class="vorlagen"><legend>Vorlage</legend>
         <label><input type="radio" name="vorlage" value="leer" checked> Leerer Raum mit Tür und Fenster</label>
         <label><input type="radio" name="vorlage" value="einzel"> Einzelbüro (1 Arbeitsplatz)</label>
@@ -656,7 +839,8 @@ class App {
     d.onclose = () => {
       if (d.returnValue !== 'ok') return;
       const f = new FormData(d.querySelector('form'));
-      const p = neuesProjekt(f.get('name'), Math.round(+f.get('b') * 1000), Math.round(+f.get('t') * 1000), Math.round(+f.get('h') * 1000));
+      const b = Math.round(+f.get('b') * 1000), t = Math.round(+f.get('t') * 1000);
+      const p = neuesProjekt(f.get('name'), b, t, Math.round(+f.get('h') * 1000), raumFormPunkte(f.get('form'), b, t));
       this.projekt = p; this.auswahl.clear();
       this.vorlage(f.get('vorlage'));
       this.verlauf = new Verlauf(); this.verlauf.merken(this.projekt);
@@ -740,9 +924,9 @@ class App {
   statusPos(x, y) {
     $('#statusPos').textContent = `x ${fmtCm(x)} · y ${fmtCm(y)}`;
   }
-  statusInfo() {
+  statusInfo(text) {
     const r = this.projekt.raum;
-    $('#statusInfo').textContent = `${fmtM(r.b)} × ${fmtM(r.t)} · ${(r.b * r.t / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} m² · ${this.projekt.items.length} Elemente`;
+    $('#statusInfo').textContent = text || `${fmtM(r.b)} × ${fmtM(r.t)} · ${(raumFlaeche(r) / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} m² · ${raumPunkte(r).length} Ecken · ${this.projekt.items.length} Elemente`;
     this.knoepfe();
   }
 }

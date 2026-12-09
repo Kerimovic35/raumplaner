@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { farbwert, BOEDEN, WAENDE } from './farben.js';
-import { WANDSTAERKE, wandVonRot } from './zustand.js';
+import { WANDSTAERKE, kanten, raumPunkte, wandVon } from './zustand.js';
 
 const M = 0.001; // mm -> m
 
@@ -24,6 +24,9 @@ export class Ansicht3D {
     this.steuerung = new OrbitControls(this.kamera, this.renderer.domElement);
     this.steuerung.enableDamping = true;
     this.steuerung.maxPolarAngle = Math.PI / 2 - 0.02;
+    this.steuerung.zoomToCursor = true;      // Zoom zur Mausposition
+    this.steuerung.minDistance = 0.4; this.steuerung.maxDistance = 80;
+    this.steuerung.zoomSpeed = 1.15;
 
     this.szene.add(new THREE.HemisphereLight('#ffffff', '#b8b2a8', 1.6));
     const sonne = new THREE.DirectionalLight('#ffffff', 1.7);
@@ -78,6 +81,12 @@ export class Ansicht3D {
     this.steuerung.target.set(cx, 0.6, cz);
     this.steuerung.update();
   }
+  zoom(faktor) { // Kamera näher (faktor < 1) oder weiter weg
+    const z = this.steuerung.target, k = this.kamera.position;
+    const v = k.clone().sub(z).multiplyScalar(faktor);
+    const l = Math.min(Math.max(v.length(), this.steuerung.minDistance), this.steuerung.maxDistance);
+    k.copy(z).add(v.setLength(l)); this.steuerung.update();
+  }
   kameraOben() {
     const { b, t } = this.app.projekt.raum;
     this.kamera.position.set(b * M / 2, Math.max(b, t) * M * 1.35, t * M / 2 + 0.01);
@@ -96,11 +105,13 @@ export class Ansicht3D {
     for (const c of [...this.welt.children]) { this.welt.remove(c); entsorgen(c); }
     this.waende = [];
     const { b, t, h } = p.raum;
+    void h;
     if (!this.kameraGesetzt || this.letzterRaum !== `${b}x${t}`) { this.kameraStandard(); this.kameraGesetzt = true; this.letzterRaum = `${b}x${t}`; }
 
     // Boden
-    const boden = new THREE.Mesh(new THREE.PlaneGeometry(b * M, t * M), this.mat(BOEDEN[p.raum.boden] || '#999', { rau: 0.95 }));
-    boden.rotation.x = -Math.PI / 2; boden.position.set(b * M / 2, 0, t * M / 2); boden.receiveShadow = true;
+    const form = new THREE.Shape(raumPunkte(p.raum).map(([x, y]) => new THREE.Vector2(x * M, -y * M)));
+    const boden = new THREE.Mesh(new THREE.ShapeGeometry(form), this.mat(BOEDEN[p.raum.boden] || '#999', { rau: 0.95 }));
+    boden.rotation.x = -Math.PI / 2; boden.receiveShadow = true;
     this.welt.add(boden);
     const umgebung = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), this.mat('#cfd4d9', { rau: 1 }));
     umgebung.rotation.x = -Math.PI / 2; umgebung.position.y = -0.002; this.welt.add(umgebung);
@@ -130,29 +141,24 @@ export class Ansicht3D {
   }
 
   waendeBauen(p) {
-    const { b, t, h } = p.raum;
+    const { h } = p.raum;
     const wf = WAENDE[p.raum.wand] || '#eee';
     const W = WANDSTAERKE;
-    // Wand: Start, Richtung, Länge, Normale nach außen
-    const defs = [
-      { nr: 0, x0: -W, z0: -W, len: b + 2 * W, dir: [1, 0], innen: [0, 1], mitte: [b / 2, -W / 2] },
-      { nr: 1, x0: b + W, z0: -W, len: t + 2 * W, dir: [0, 1], innen: [-1, 0], mitte: [b + W / 2, t / 2] },
-      { nr: 2, x0: b + W, z0: t + W, len: b + 2 * W, dir: [-1, 0], innen: [0, -1], mitte: [b / 2, t + W / 2] },
-      { nr: 3, x0: -W, z0: t + W, len: t + 2 * W, dir: [0, -1], innen: [1, 0], mitte: [-W / 2, t / 2] },
-    ];
+    // Wand je Raumkante: Start auf der Außenlinie, an konvexen Ecken um die Wandstärke verlängert
+    const defs = kanten(p.raum).map(k => {
+      const s0 = k.startKonvex ? -W : 0, s1 = k.len + (k.endeKonvex ? W : 0);
+      return {
+        nr: k.i, s0, len: s1 - s0, dir: k.d, innen: k.innen,
+        x0: k.a[0] + k.d[0] * s0 - k.innen[0] * W, z0: k.a[1] + k.d[1] * s0 - k.innen[1] * W,
+        mitte: [(k.a[0] + k.b[0]) / 2 - k.innen[0] * W / 2, (k.a[1] + k.b[1]) / 2 - k.innen[1] * W / 2],
+      };
+    });
     for (const w of defs) {
       const gruppe = new THREE.Group();
       const matWand = new THREE.MeshStandardMaterial({ color: wf, roughness: 0.9 });
       // Öffnungen auf dieser Wand
-      const oeff = p.items.filter(it => (it.form === 'door' || it.form === 'window') && wandVonRot(it.rot) === w.nr).map(it => {
-        // Position entlang der Wand (vom Wandstart aus)
-        const s = (it.x + W - (w.nr === 1 || w.nr === 2 ? 0 : 0));
-        let pos;
-        if (w.nr === 0) pos = it.x + W;
-        else if (w.nr === 1) pos = it.y + W;
-        else if (w.nr === 2) pos = b + W - it.x;
-        else pos = t + W - it.y;
-        void s;
+      const oeff = p.items.filter(it => (it.form === 'door' || it.form === 'window') && wandVon(it, p.raum)?.k.i === w.nr).map(it => {
+        const pos = wandVon(it, p.raum).s - w.s0; // Position entlang der Wand (vom Wandstart aus)
         const unten = it.form === 'window' ? (it.z ?? 850) : 0;
         return { it, a: pos - it.b / 2, e: pos + it.b / 2, unten, oben: Math.min(unten + it.h, h) };
       }).sort((x, y) => x.a - y.a);
@@ -183,24 +189,34 @@ export class Ansicht3D {
           glas.position.set(px, (o.unten + o.oben) / 2 * M, pz); glas.rotation.y = rotY; gruppe.add(glas);
           const rahmenMat = this.mat(farbwert('window', 'haupt', o.it.farbe));
           const rb = 50;
-          for (const [dx, dy, sw, sh] of [[0, (o.oben - o.unten) / 2 - rb / 2, o.it.b, rb], [0, -(o.oben - o.unten) / 2 + rb / 2, o.it.b, rb], [-o.it.b / 2 + rb / 2, 0, rb, o.oben - o.unten], [o.it.b / 2 - rb / 2, 0, rb, o.oben - o.unten], [0, 0, rb * 0.6, o.oben - o.unten]]) {
+          for (const [dx, dy, sw, sh] of [[0, (o.oben - o.unten) / 2 - rb / 2, o.it.b, rb], [0, -(o.oben - o.unten) / 2 + rb / 2, o.it.b, rb], [-o.it.b / 2 + rb / 2, 0, rb, o.oben - o.unten], [o.it.b / 2 - rb / 2, 0, rb, o.oben - o.unten],
+            ...sprossen(o.it.fluegel || Math.max(1, Math.round(o.it.b / 1000))).map(f => [-o.it.b / 2 + o.it.b * f, 0, rb * 0.7, o.oben - o.unten])]) {
             const r = new THREE.Mesh(new THREE.BoxGeometry(sw * M, sh * M, 0.07), rahmenMat);
             r.position.set(px + w.dir[0] * dx * M, (o.unten + o.oben) / 2 * M + dy * M, pz + w.dir[1] * dx * M); r.rotation.y = rotY; gruppe.add(r);
           }
-          // Fensterbank
+          // Fensterbank (nicht bei bodentiefen Fenstern)
+          if (o.unten > 300) {
           const fb = new THREE.Mesh(new THREE.BoxGeometry((o.it.b + 60) * M, 0.025, (W * 0.5 + 40) * M), this.mat('#e6e6e2'));
           fb.position.set(px + w.innen[0] * (W * 0.3) * M, o.unten * M, pz + w.innen[1] * (W * 0.3) * M); fb.rotation.y = rotY; gruppe.add(fb);
+          }
         } else {
-          const blattMat = this.mat(farbwert('door', 'haupt', o.it.farbe), { rau: 0.5 });
-          const fl = o.it.zweifl ? 2 : 1, bw = (o.it.b - 80) / fl;
+          const v = o.it.variante;
+          const blattMat = v === 'glas'
+            ? new THREE.MeshStandardMaterial({ color: '#cfe6f2', transparent: true, opacity: 0.4, roughness: 0.05 })
+            : this.mat(farbwert('door', 'haupt', o.it.farbe), { rau: 0.5 });
+          const fl = v === 'offen' ? 0 : (o.it.zweifl ? 2 : 1), bw = (o.it.b - 80) / Math.max(fl, 1);
+          const seite = o.it.aussen ? -1 : 1; // Türblatt auf der Aufschlagseite
+          const versatz = v === 'schiebe' ? (o.it.b * 0.35) : 0;
           for (let i = 0; i < fl; i++) {
             const off = (fl === 1 ? 0 : (i === 0 ? -bw / 2 : bw / 2));
             const blatt = new THREE.Mesh(new THREE.BoxGeometry(bw * M - 0.004, (o.oben - 40) * M, 0.04), blattMat);
-            blatt.position.set(px + w.dir[0] * off * M + w.innen[0] * 0.045, (o.oben - 40) / 2 * M, pz + w.dir[1] * off * M + w.innen[1] * 0.045);
+            const tiefe = (v === 'schiebe' ? 0.1 : 0.045) * seite;
+            blatt.position.set(px + w.dir[0] * (off - versatz) * M + w.innen[0] * tiefe, (o.oben - 40) / 2 * M, pz + w.dir[1] * (off - versatz) * M + w.innen[1] * tiefe);
             blatt.rotation.y = rotY; gruppe.add(blatt);
             const griff = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.02, 0.05), this.mat('#9aa0a6', { metall: 0.8, rau: 0.3 }));
             const gx = off + (i === 0 ? bw / 2 - 90 : -bw / 2 + 90) * (fl === 1 ? 1 : 1);
-            griff.position.set(px + w.dir[0] * gx * M + w.innen[0] * 0.08, 1.05, pz + w.dir[1] * gx * M + w.innen[1] * 0.08);
+            const gs = o.it.gespiegelt ? -1 : 1;
+            griff.position.set(px + w.dir[0] * (gx * gs - versatz) * M + w.innen[0] * 0.08 * seite, 1.05, pz + w.dir[1] * (gx * gs - versatz) * M + w.innen[1] * 0.08 * seite);
             griff.rotation.y = rotY; gruppe.add(griff);
           }
           const zarge = this.mat('#d9d9d5');
@@ -254,7 +270,7 @@ export class Ansicht3D {
     const g = new THREE.Group();
     const hm = this.mat(farbwert(it.form, 'haupt', it.farbe), { rau: 0.6 });
     const nm = this.mat(farbwert(it.form, 'neben', it.gestell || 'Silber'), { rau: 0.35, metall: 0.55 });
-    const B = it.b, T = it.t, H = it.h;
+    const B = it.b, T = it.t, H = it.raumhoch ? Math.max(100, this.app.projekt.raum.h - (it.z || 0)) : it.h;
     const box = (w, h, d, x, y, z, mat) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(Math.max(w, 1) * M, Math.max(h, 1) * M, Math.max(d, 1) * M), mat);
       m.position.set(x * M, y * M, z * M); g.add(m); return m;
@@ -497,7 +513,60 @@ export class Ansicht3D {
         break;
       }
       case 'column': {
-        box(B, H, T, 0, H / 2, 0, this.mat('#a9adb1'));
+        const m = this.mat(WAENDE[this.app.projekt.raum.wand] || '#d9d9d5', { rau: 0.9 });
+        if (it.rund) { const c = zyl(B / 2, B / 2, H, 0, H / 2, 0, m, 40); c.scale.z = T / B; }
+        else box(B, H, T, 0, H / 2, 0, m);
+        break;
+      }
+      case 'innerwall': {
+        box(B, H, T, 0, H / 2, 0, this.mat(WAENDE[this.app.projekt.raum.wand] || '#eee', { rau: 0.9 }));
+        break;
+      }
+      case 'glasswall': {
+        const glas = new THREE.MeshStandardMaterial({ color: '#cfe6f2', transparent: true, opacity: 0.28, roughness: 0.05 });
+        const gl = new THREE.Mesh(new THREE.BoxGeometry(B * M, H * M, 0.012), glas); gl.position.y = H / 2 * M; g.add(gl);
+        const rahmen = this.mat('#8a9198', { metall: 0.5, rau: 0.4 });
+        box(B, 40, Math.max(T, 50), 0, 20, 0, rahmen); box(B, 40, Math.max(T, 50), 0, H - 20, 0, rahmen);
+        for (let x = -B / 2 + 20; x <= B / 2 - 20 + 1; x += Math.max(600, (B - 40) / Math.max(1, Math.round((B - 40) / 1000)))) box(40, H, Math.max(T, 50), x, H / 2, 0, rahmen);
+        box(40, H, Math.max(T, 50), B / 2 - 20, H / 2, 0, rahmen);
+        break;
+      }
+      case 'vase': {
+        const glas = new THREE.MeshStandardMaterial({ color: farbwert('vase', 'haupt', it.farbe), roughness: 0.2 });
+        zyl(B * 0.28, B * 0.4, H * 0.55, 0, H * 0.275, 0, glas, 24);
+        zyl(10, 10, H * 0.3, 0, H * 0.7, 0, this.mat('#4f7f43'), 6);
+        const bl = ['#d4566b', '#f0c24b', '#e88a3c', '#c94b8a'];
+        for (let i = 0; i < 6; i++) {
+          const a = i / 6 * Math.PI * 2;
+          const k = new THREE.Mesh(new THREE.SphereGeometry(B * 0.16 * M, 10, 8), this.mat(bl[i % 4], { rau: 0.8 }));
+          k.position.set(Math.cos(a) * B * 0.22 * M, (H * 0.85 + (i % 2) * 30) * M, Math.sin(a) * B * 0.22 * M); g.add(k);
+        }
+        break;
+      }
+      case 'monitor': {
+        const schwarz = this.mat('#222428', { rau: 0.4 });
+        box(B, H * 0.72, 25, 0, H - H * 0.36, 0, schwarz);
+        box(B - 30, H * 0.72 - 30, 4, 0, H - H * 0.36, 14, new THREE.MeshStandardMaterial({ color: '#1b2a3a', roughness: 0.15, emissive: '#0d1622' }));
+        box(60, H * 0.35, 30, 0, H * 0.25, -40, this.mat('#6c7177', { metall: 0.6, rau: 0.3 }));
+        box(240, 12, 180, 0, 6, -30, this.mat('#6c7177', { metall: 0.6, rau: 0.3 }));
+        break;
+      }
+      case 'desklamp': {
+        const m = this.mat('#6c7177', { metall: 0.6, rau: 0.35 });
+        zyl(B * 0.45, B * 0.5, 20, 0, 10, T / 2 - B * 0.5, m, 24);
+        const arm = box(20, H, 20, 0, H / 2, T / 2 - B * 0.5, m); arm.rotation.x = -0.35;
+        box(B * 0.9, 25, T * 0.45, 0, H - 15, -T / 2 + T * 0.25, m);
+        box(B * 0.8, 3, T * 0.4, 0, H - 29, -T / 2 + T * 0.25, new THREE.MeshStandardMaterial({ color: '#fff6dc', emissive: '#ffe9b0', emissiveIntensity: 1.1 }));
+        break;
+      }
+      case 'binders': {
+        const farben = ['#2f4c7e', '#9a2f2d', '#4f6d4b', '#c8692b'];
+        const n = Math.max(1, Math.round(B / 80)), w = B / n;
+        for (let i = 0; i < n; i++) box(w - 6, H, T, -B / 2 + w * i + w / 2, H / 2, 0, this.mat(farben[i % 4], { rau: 0.8 }));
+        break;
+      }
+      case 'rug': {
+        box(B, Math.max(H, 6), T, 0, Math.max(H, 6) / 2, 0, this.mat(farbwert('rug', 'haupt', it.farbe), { rau: 1 }));
         break;
       }
       default:
@@ -506,6 +575,9 @@ export class Ansicht3D {
     return g;
   }
 }
+
+// relative Positionen der Pfosten zwischen n Fensterflügeln
+function sprossen(n) { return Array.from({ length: Math.max(0, n - 1) }, (_, i) => (i + 1) / n); }
 
 function mischHex(hex, f) {
   const c = new THREE.Color(hex); c.multiplyScalar(f); return '#' + c.getHexString();

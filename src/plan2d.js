@@ -1,6 +1,7 @@
 // 2D-Grundriss-Editor auf Canvas
 import { farbwert, BOEDEN } from './farben.js';
-import { WANDSTAERKE, WANDFORMEN, trifft, huelle, anWandAusrichten, klemme, lokal } from './zustand.js';
+import { WANDSTAERKE, WANDFORMEN, STAPELBAR, trifft, huelle, anWandAusrichten, klemme, lokal, raumPunkte, kanten, imRaum,
+  raumNormalisieren, aufsetzen, aufliegende } from './zustand.js';
 
 const LINIE = '#2b2f33';
 
@@ -10,6 +11,7 @@ export class Plan2D {
     this.skala = 0.1; this.ox = 40; this.oy = 40; // px pro mm, Verschiebung
     this.raster = true; this.magnet = true; this.masse = true;
     this.aktion = null; this.hover = null; this.leertaste = false;
+    this.raumModus = false; this.eckeHover = null; this.fitSkala = 0.1;
     this.bindEvents();
     new ResizeObserver(() => this.groesse()).observe(canvas.parentElement);
   }
@@ -29,9 +31,40 @@ export class Plan2D {
     const { b, t } = this.app.projekt.raum;
     const rand = 70;
     this.skala = Math.min((this.w - 2 * rand) / (b + 2 * WANDSTAERKE), (this.h - 2 * rand) / (t + 2 * WANDSTAERKE));
+    this.fitSkala = this.skala;
     this.ox = (this.w - b * this.skala) / 2; this.oy = (this.h - t * this.skala) / 2;
-    this.zeichnen();
+    this.zeichnen(); this.app.zoomAnzeige?.();
   }
+
+  // ---------- Zoom ----------
+  static MIN = 0.004; static MAX = 4;
+  zoomAuf(skala, px = this.w / 2, py = this.h / 2, animiert = true) {
+    const ziel = klemme(skala, Plan2D.MIN, Plan2D.MAX);
+    const [wx, wy] = this.zuWelt(px, py);
+    const start = this.skala, t0 = performance.now(), dauer = animiert ? 160 : 0;
+    cancelAnimationFrame(this.zoomAnim);
+    const schritt = jetzt => {
+      const f = dauer ? Math.min(1, (jetzt - t0) / dauer) : 1;
+      const e = 1 - Math.pow(1 - f, 3);
+      this.skala = start * Math.pow(ziel / start, e);
+      this.ox = px - wx * this.skala; this.oy = py - wy * this.skala;
+      this.zeichnen(); this.app.zoomAnzeige?.();
+      if (f < 1) this.zoomAnim = requestAnimationFrame(schritt);
+    };
+    if (dauer) this.zoomAnim = requestAnimationFrame(schritt); else schritt(t0);
+  }
+  zoomSchritt(richtung) { this.zoomAuf(this.skala * (richtung > 0 ? 1.4 : 1 / 1.4)); }
+  zoomAufAuswahl() {
+    const g = this.app.gewaehlt();
+    if (!g.length) { this.einpassen(); return; }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of g) { const h = huelle(it); x0 = Math.min(x0, h.x0); y0 = Math.min(y0, h.y0); x1 = Math.max(x1, h.x1); y1 = Math.max(y1, h.y1); }
+    const rand = 600, ziel = Math.min(this.w / (x1 - x0 + 2 * rand), this.h / (y1 - y0 + 2 * rand));
+    const sk = klemme(ziel, Plan2D.MIN, Math.min(Plan2D.MAX, 1.2));
+    this.skala = sk; this.ox = this.w / 2 - (x0 + x1) / 2 * sk; this.oy = this.h / 2 - (y0 + y1) / 2 * sk;
+    this.zeichnen(); this.app.zoomAnzeige?.();
+  }
+  zoomProzent() { return Math.round(this.skala / (this.fitSkala || this.skala) * 100); }
 
   zuWelt(px, py) { return [(px - this.ox) / this.skala, (py - this.oy) / this.skala]; }
   zuBild(wx, wy) { return [this.ox + wx * this.skala, this.oy + wy * this.skala]; }
@@ -45,11 +78,13 @@ export class Plan2D {
     c.save();
     c.translate(this.ox, this.oy); c.scale(s, s);
     const { b, t } = p.raum;
+    const pk = raumPunkte(p.raum);
+    const pfad = () => { c.beginPath(); pk.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); };
 
     // Boden
-    c.fillStyle = mischen(BOEDEN[p.raum.boden] || '#ccc', '#ffffff', 0.78);
-    c.fillRect(0, 0, b, t);
-    // Raster
+    pfad(); c.fillStyle = mischen(BOEDEN[p.raum.boden] || '#ccc', '#ffffff', 0.78); c.fill();
+    // Raster (nur innerhalb des Raums)
+    c.save(); pfad(); c.clip();
     if (this.raster) {
       c.lineWidth = 1 / s;
       const fein = s * 100 > 7;
@@ -64,12 +99,15 @@ export class Plan2D {
         c.beginPath(); c.moveTo(0, y); c.lineTo(b, y); c.stroke();
       }
     }
-    // Wände
+    c.restore();
+    // Wände: Kontur doppelt so dick zeichnen und nur den Außenteil zeigen
     const W = WANDSTAERKE;
-    c.fillStyle = '#3a3f45';
-    c.beginPath();
-    c.rect(-W, -W, b + 2 * W, t + 2 * W); c.rect(b, 0, -b, t); // Loch (gegenläufig)
-    c.fill('evenodd');
+    c.save();
+    c.beginPath(); c.rect(-1e6, -1e6, 2e6, 2e6); pk.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath();
+    c.clip('evenodd');
+    pfad(); c.lineJoin = 'miter'; c.miterLimit = 20; c.lineWidth = 2 * W; c.strokeStyle = '#3a3f45'; c.stroke();
+    c.restore();
+    if (this.raumModus) c.globalAlpha = 0.35;
 
     const konf = this.app.konflikte;
     const sel = this.app.auswahl;
@@ -86,11 +124,13 @@ export class Plan2D {
     }
     c.setLineDash([]);
     // Auswahl-Hervorhebung + Griffe
-    for (const it of p.items) if (sel.has(it.uid)) this.auswahlRahmen(c, it, sel.size === 1);
+    c.globalAlpha = 1;
+    if (!this.raumModus) for (const it of p.items) if (sel.has(it.uid)) this.auswahlRahmen(c, it, sel.size === 1);
+    if (this.raumModus) this.eckGriffe(c, pk);
     c.restore();
 
     if (this.masse) this.raumMasse(c);
-    if (this.masse && sel.size === 1) {
+    if (this.masse && sel.size === 1 && !this.raumModus) {
       const it = p.items.find(i => sel.has(i.uid));
       if (it && !WANDFORMEN.has(it.form)) this.abstaende(c, it);
     }
@@ -108,6 +148,7 @@ export class Plan2D {
     const s = this.skala;
     c.save();
     c.translate(it.x, it.y); c.rotate(it.rot * Math.PI / 180);
+    if ((it.z || 0) > 0 && STAPELBAR.has(it.form)) { c.shadowColor = 'rgba(20,30,40,.35)'; c.shadowBlur = 8; c.shadowOffsetY = 3; }
     if (it.gespiegelt) c.scale(-1, 1);
     const hb = it.b / 2, ht = it.t / 2;
     const fuell = farbwert(it.form, 'haupt', it.farbe);
@@ -243,26 +284,43 @@ export class Plan2D {
         break;
       }
       case 'door': {
-        // Wandöffnung (Boden), Türblatt + Aufschlag in den Raum (+y)
+        // Wandöffnung, Türblatt + Aufschlag (Standard: in den Raum = +y)
         c.fillStyle = '#fff'; c.strokeStyle = 'transparent';
         c.fillRect(-hb, -WANDSTAERKE - 2, it.b, WANDSTAERKE + 4);
         c.strokeStyle = LINIE;
+        c.lineWidth = lw; c.beginPath(); c.moveTo(-hb, -WANDSTAERKE); c.lineTo(-hb, 0); c.moveTo(hb, -WANDSTAERKE); c.lineTo(hb, 0); c.stroke();
+        const v = it.variante;
+        if (v === 'offen') break;
+        if (v === 'schiebe') {
+          c.lineWidth = lw * 2.2; c.beginPath(); c.moveTo(-hb, 40); c.lineTo(hb * 0.15, 40); c.stroke();
+          c.lineWidth = lw; c.setLineDash([40, 30]); c.beginPath(); c.moveTo(hb * 0.15, 40); c.lineTo(hb + it.b * 0.55, 40); c.stroke(); c.setLineDash([]);
+          c.beginPath(); c.moveTo(hb * 0.5, 0); c.lineTo(hb * 0.9, 0); c.lineTo(hb * 0.78, -40); c.stroke();
+          break;
+        }
+        if (it.aussen) c.scale(1, -1);
         const fl = it.zweifl ? 2 : 1, w = it.b / fl;
         for (let i = 0; i < fl; i++) {
           const anschlag = i === 0 ? -hb : hb, dir = i === 0 ? 1 : -1;
-          c.lineWidth = lw * 2; c.beginPath(); c.moveTo(anschlag, 0); c.lineTo(anschlag, w); c.stroke();
-          c.lineWidth = lw; c.setLineDash([40, 30]); c.beginPath();
+          c.strokeStyle = v === 'glas' ? '#3c87c5' : LINIE;
+          c.lineWidth = lw * 2; c.beginPath(); c.moveTo(anschlag, it.aussen ? WANDSTAERKE : 0); c.lineTo(anschlag, w); c.stroke();
+          c.strokeStyle = LINIE; c.lineWidth = lw; c.setLineDash([40, 30]); c.beginPath();
           c.arc(anschlag, 0, w, Math.PI / 2, dir > 0 ? 0 : Math.PI, dir > 0); c.stroke(); c.setLineDash([]);
         }
         break;
       }
       case 'window': {
-        c.fillStyle = '#ffffff'; c.fillRect(-hb, -WANDSTAERKE, it.b, WANDSTAERKE);
-        c.strokeStyle = LINIE; c.lineWidth = lw;
-        c.strokeRect(-hb, -WANDSTAERKE, it.b, WANDSTAERKE);
+        const W = WANDSTAERKE;
+        c.fillStyle = '#ffffff'; c.fillRect(-hb, -W, it.b, W);
+        c.strokeStyle = LINIE; c.lineWidth = lw; c.strokeRect(-hb, -W, it.b, W);
         c.strokeStyle = '#3c87c5';
-        c.beginPath(); c.moveTo(-hb, -WANDSTAERKE * 0.55); c.lineTo(hb, -WANDSTAERKE * 0.55);
-        c.moveTo(-hb, -WANDSTAERKE * 0.45); c.lineTo(hb, -WANDSTAERKE * 0.45); c.stroke();
+        c.beginPath(); c.moveTo(-hb, -W * 0.55); c.lineTo(hb, -W * 0.55); c.moveTo(-hb, -W * 0.45); c.lineTo(hb, -W * 0.45); c.stroke();
+        const n = it.fluegel || Math.max(1, Math.round(it.b / 1000));
+        c.strokeStyle = LINIE;
+        for (let i = 1; i < n; i++) { const x = -hb + it.b / n * i; c.beginPath(); c.moveTo(x, -W); c.lineTo(x, 0); c.stroke(); }
+        if ((it.z ?? 850) < 300) { // bodentief: Fensterbank fehlt, Schwelle andeuten
+          c.setLineDash([30, 25]); c.beginPath(); c.moveTo(-hb, 25); c.lineTo(hb, 25); c.stroke(); c.setLineDash([]);
+        }
+        if (it.tuerFenster) { c.setLineDash([40, 30]); c.beginPath(); c.arc(-hb, 0, it.b, Math.PI / 2, 0, true); c.stroke(); c.setLineDash([]); }
         break;
       }
       case 'radiator': {
@@ -271,7 +329,48 @@ export class Plan2D {
         break;
       }
       case 'column': {
-        c.fillStyle = '#5b6066'; rect(-hb, -ht, it.b, it.t);
+        c.fillStyle = '#5b6066';
+        if (it.rund) { c.beginPath(); c.ellipse(0, 0, hb, ht, 0, 0, Math.PI * 2); c.fill(); c.stroke(); } else rect(-hb, -ht, it.b, it.t);
+        break;
+      }
+      case 'innerwall': {
+        c.fillStyle = '#3a3f45'; rect(-hb, -ht, it.b, it.t);
+        break;
+      }
+      case 'glasswall': {
+        c.fillStyle = 'rgba(170,210,235,.55)'; rect(-hb, -ht, it.b, it.t);
+        c.strokeStyle = '#3c87c5'; c.beginPath(); c.moveTo(-hb, 0); c.lineTo(hb, 0); c.stroke();
+        c.fillStyle = '#8a9198'; for (let x = -hb; x < hb - 10; x += 1000) rect(x, -ht, 40, it.t);
+        rect(hb - 40, -ht, 40, it.t);
+        break;
+      }
+      case 'vase': {
+        c.beginPath(); c.arc(0, 0, Math.min(hb, ht), 0, Math.PI * 2); c.fill(); c.stroke();
+        c.fillStyle = '#d4566b'; for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; c.beginPath(); c.arc(Math.cos(a) * hb * 0.45, Math.sin(a) * hb * 0.45, hb * 0.32, 0, Math.PI * 2); c.fill(); }
+        c.fillStyle = '#f0c24b'; c.beginPath(); c.arc(0, 0, hb * 0.25, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'monitor': {
+        c.fillStyle = '#2a2d31'; rect(-hb, -ht * 0.2, it.b, 30);
+        c.fillStyle = '#6c7177'; rect(-90, -ht, 180, ht * 0.8);
+        break;
+      }
+      case 'desklamp': {
+        c.fillStyle = '#6c7177'; c.beginPath(); c.arc(0, ht * 0.55, Math.min(hb, 90), 0, Math.PI * 2); c.fill(); c.stroke();
+        c.lineWidth = lw * 3; c.beginPath(); c.moveTo(0, ht * 0.55); c.lineTo(0, -ht * 0.6); c.stroke();
+        c.lineWidth = lw; c.fillStyle = 'rgba(255,214,102,.5)'; rect(-hb * 0.8, -ht, it.b * 0.8, ht * 0.5);
+        break;
+      }
+      case 'binders': {
+        const farben = ['#2f4c7e', '#9a2f2d', '#4f6d4b', '#c8692b'];
+        const n = Math.max(1, Math.round(it.b / 80));
+        for (let i = 0; i < n; i++) { c.fillStyle = farben[i % 4]; rect(-hb + it.b / n * i, -ht, it.b / n, it.t); }
+        break;
+      }
+      case 'rug': {
+        c.fillStyle = mischen(fuell, '#ffffff', 0.15); rrect(-hb, -ht, it.b, it.t, 40);
+        c.setLineDash([25, 20]); c.strokeStyle = mischen(fuell, '#000000', 0.25);
+        c.strokeRect(-hb + 80, -ht + 80, it.b - 160, it.t - 160); c.setLineDash([]);
         break;
       }
       default: rect(-hb, -ht, it.b, it.t);
@@ -308,24 +407,25 @@ export class Plan2D {
   }
 
   raumMasse(c) {
-    const { b, t } = this.app.projekt.raum;
-    const [x0, y0] = this.zuBild(0, 0), [x1, y1] = this.zuBild(b, t);
     const W = WANDSTAERKE * this.skala;
     c.strokeStyle = '#5a6168'; c.fillStyle = '#2f353b'; c.lineWidth = 1;
     c.font = '600 12px "IBM Plex Sans", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    const ya = y0 - W - 22;
-    massLinie(c, x0, ya, x1, ya, fmtM(b));
-    const xa = x0 - W - 22;
-    massLinie(c, xa, y0, xa, y1, fmtM(t), true);
+    for (const k of kanten(this.app.projekt.raum)) {
+      if (k.len < 50) continue;
+      const off = W + 20;
+      const [ax, ay] = this.zuBild(...k.a), [bx, by] = this.zuBild(...k.b);
+      const ox = -k.innen[0] * off, oy = -k.innen[1] * off;
+      massLinieFrei(c, ax + ox, ay + oy, bx + ox, by + oy, fmtM(k.len), k.innen);
+    }
   }
 
   abstaende(c, it) {
-    const h = huelle(it), { b, t } = this.app.projekt.raum;
+    const h = huelle(it), raum = this.app.projekt.raum;
     c.font = '600 11px "IBM Plex Sans", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
     c.strokeStyle = '#1d6fd8'; c.fillStyle = '#1d6fd8'; c.lineWidth = 1;
     const cy = (h.y0 + h.y1) / 2, cx = (h.x0 + h.x1) / 2;
     const linie = (wx0, wy0, wx1, wy1, wert) => {
-      if (wert < 1) return;
+      if (!(wert >= 1) || !isFinite(wert)) return;
       const [a, bq] = this.zuBild(wx0, wy0), [cq, d] = this.zuBild(wx1, wy1);
       c.setLineDash([3, 3]); c.beginPath(); c.moveTo(a, bq); c.lineTo(cq, d); c.stroke(); c.setLineDash([]);
       const txt = fmtCm(wert), mx = (a + cq) / 2, my = (bq + d) / 2;
@@ -333,10 +433,57 @@ export class Plan2D {
       c.fillStyle = '#fff'; c.fillRect(mx - tw / 2, my - 8, tw, 16);
       c.fillStyle = '#1d6fd8'; c.fillText(txt, mx, my);
     };
-    linie(0, cy, h.x0, cy, h.x0);
-    linie(h.x1, cy, b, cy, b - h.x1);
-    linie(cx, 0, cx, h.y0, h.y0);
-    linie(cx, h.y1, cx, t, t - h.y1);
+    // Schnittpunkt eines achsparallelen Strahls mit den Wänden
+    const ks = kanten(raum);
+    const strahl = (x, y, dx, dy) => {
+      let best = Infinity;
+      for (const k of ks) {
+        const [ax, ay] = k.a, [bx, by] = k.b;
+        if (dx) { if ((ay - y) * (by - y) > 0 || ay === by) continue; const sx = ax + (bx - ax) * (y - ay) / (by - ay); const t = (sx - x) * dx; if (t >= -1 && t < best) best = t; }
+        else { if ((ax - x) * (bx - x) > 0 || ax === bx) continue; const sy = ay + (by - ay) * (x - ax) / (bx - ax); const t = (sy - y) * dy; if (t >= -1 && t < best) best = t; }
+      }
+      return best;
+    };
+    let d;
+    d = strahl(h.x0, cy, -1, 0); linie(h.x0 - d, cy, h.x0, cy, d);
+    d = strahl(h.x1, cy, 1, 0); linie(h.x1, cy, h.x1 + d, cy, d);
+    d = strahl(cx, h.y0, 0, -1); linie(cx, h.y0 - d, cx, h.y0, d);
+    d = strahl(cx, h.y1, 0, 1); linie(cx, h.y1, cx, h.y1 + d, d);
+  }
+
+  // Ecken-Griffe im Raum-Bearbeitungsmodus
+  eckGriffe(c, pk) {
+    const s = this.skala;
+    c.lineWidth = 2 / s;
+    for (let i = 0; i < pk.length; i++) {
+      const a = pk[i], b = pk[(i + 1) % pk.length];
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      c.fillStyle = '#fff'; c.strokeStyle = '#1d6fd8';
+      c.beginPath(); c.arc(mx, my, 6 / s, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.beginPath(); c.moveTo(mx - 3.5 / s, my); c.lineTo(mx + 3.5 / s, my); c.moveTo(mx, my - 3.5 / s); c.lineTo(mx, my + 3.5 / s); c.stroke();
+    }
+    pk.forEach(([x, y], i) => {
+      const aktiv = this.eckeHover === i || this.aktion?.index === i;
+      c.fillStyle = aktiv ? '#1d6fd8' : '#fff'; c.strokeStyle = '#1d6fd8';
+      c.beginPath(); c.rect(x - 7 / s, y - 7 / s, 14 / s, 14 / s); c.fill(); c.stroke();
+      c.fillStyle = aktiv ? '#fff' : '#1d6fd8';
+      c.font = `600 ${10 / s}px "IBM Plex Sans", system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(String(i + 1), x, y + 0.5 / s);
+    });
+  }
+
+  eckeAn(px, py) {
+    const pk = raumPunkte(this.app.projekt.raum);
+    for (let i = 0; i < pk.length; i++) {
+      const [x, y] = this.zuBild(...pk[i]);
+      if (Math.abs(px - x) < 10 && Math.abs(py - y) < 10) return { art: 'ecke', index: i };
+    }
+    for (let i = 0; i < pk.length; i++) {
+      const a = pk[i], b = pk[(i + 1) % pk.length];
+      const [x, y] = this.zuBild((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      if (Math.hypot(px - x, py - y) < 9) return { art: 'mitte', index: i };
+    }
+    return null;
   }
 
   massstab(c) {
@@ -356,7 +503,7 @@ export class Plan2D {
     const its = this.app.projekt.items;
     // oberste zuerst; kleine Elemente bevorzugen (Stuhl vor Tisch)
     const treffer = its.filter(it => trifft(it, wx, wy, WANDFORMEN.has(it.form) ? 120 : 0));
-    treffer.sort((a, b) => (a.b * a.t) - (b.b * b.t));
+    treffer.sort((a, b) => ((b.z || 0) - (a.z || 0)) || ((a.b * a.t) - (b.b * b.t)));
     return treffer[0] || null;
   }
 
@@ -382,12 +529,17 @@ export class Plan2D {
     cv.addEventListener('contextmenu', e => e.preventDefault());
     cv.addEventListener('wheel', e => {
       e.preventDefault();
-      const f = Math.exp(-e.deltaY * 0.0015);
-      const neu = klemme(this.skala * f, 0.01, 1.5);
+      cancelAnimationFrame(this.zoomAnim);
       const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+      let dy = e.deltaY, dx = e.deltaX;
+      if (e.deltaMode === 1) { dy *= 16; dx *= 16; } else if (e.deltaMode === 2) { dy *= 400; dx *= 400; }
+      if (e.shiftKey && !e.ctrlKey) { this.ox -= dy || dx; this.zeichnen(); return; } // Umschalt + Rad: seitlich schieben
+      // Trackpad-Pinch kommt als Strg+Rad mit kleinen Werten
+      const f = Math.exp(-klemme(dy, -150, 150) * (e.ctrlKey ? 0.01 : 0.0022));
+      const neu = klemme(this.skala * f, Plan2D.MIN, Plan2D.MAX);
       const [wx, wy] = this.zuWelt(px, py);
       this.skala = neu; this.ox = px - wx * neu; this.oy = py - wy * neu;
-      this.zeichnen();
+      this.zeichnen(); this.app.zoomAnzeige?.();
     }, { passive: false });
 
     cv.addEventListener('pointerdown', e => {
@@ -396,6 +548,18 @@ export class Plan2D {
       const [wx, wy] = this.zuWelt(px, py);
       if (e.button === 1 || e.button === 2 || this.leertaste) {
         this.aktion = { art: 'pan', px, py, ox: this.ox, oy: this.oy }; cv.style.cursor = 'grabbing'; return;
+      }
+      if (this.raumModus) {
+        const g = this.eckeAn(px, py);
+        const pk = raumPunkte(this.app.projekt.raum);
+        if (g?.art === 'mitte') {
+          const a = pk[g.index], b = pk[(g.index + 1) % pk.length];
+          pk.splice(g.index + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+          this.aktion = { art: 'ecke', index: g.index + 1 };
+        } else if (g) this.aktion = { art: 'ecke', index: g.index };
+        else { this.aktion = { art: 'pan', px, py, ox: this.ox, oy: this.oy }; cv.style.cursor = 'grabbing'; }
+        this.zeichnen();
+        return;
       }
       const griff = this.griffAn(px, py);
       if (griff) { this.aktion = { ...griff, start: { ...griff.it } }; return; }
@@ -406,7 +570,10 @@ export class Plan2D {
           if (app.auswahl.has(it.uid)) app.auswahl.delete(it.uid); else app.auswahl.add(it.uid);
         } else if (!app.auswahl.has(it.uid)) { app.auswahl.clear(); app.auswahl.add(it.uid); }
         const gruppe = app.projekt.items.filter(i => app.auswahl.has(i.uid));
-        this.aktion = { art: 'ziehen', wx, wy, start: gruppe.map(i => ({ uid: i.uid, x: i.x, y: i.y })), bewegt: false, haupt: it.uid };
+        const mit = aufliegende(gruppe, app.projekt.items); // was auf den Möbeln steht, wandert mit
+        const start = gruppe.map(i => ({ uid: i.uid, x: i.x, y: i.y, z: i.z || 0 }));
+        for (const o of app.projekt.items) if (mit.has(o.uid) && !app.auswahl.has(o.uid)) start.push({ uid: o.uid, x: o.x, y: o.y, z: o.z || 0, mitfahrer: true });
+        this.aktion = { art: 'ziehen', wx, wy, start, bewegt: false, haupt: it.uid };
         app.auswahlGeaendert();
       } else {
         if (!e.shiftKey) app.auswahl.clear();
@@ -420,6 +587,29 @@ export class Plan2D {
       const [wx, wy] = this.zuWelt(px, py);
       this.app.statusPos(wx, wy);
       const a = this.aktion;
+      if (!a && this.raumModus) {
+        const g = this.eckeAn(px, py);
+        const h = g?.art === 'ecke' ? g.index : null;
+        cv.style.cursor = g ? (g.art === 'ecke' ? 'move' : 'copy') : (this.leertaste ? 'grab' : 'default');
+        if (h !== this.eckeHover) { this.eckeHover = h; this.zeichnen(); }
+        return;
+      }
+      if (a?.art === 'ecke') {
+        const pk = raumPunkte(this.app.projekt.raum), n = pk.length;
+        let [x, y] = [wx, wy];
+        if (this.raster && !e.altKey) { x = Math.round(x / 50) * 50; y = Math.round(y / 50) * 50; }
+        if (!e.altKey) { // rechtwinklig an Nachbarecken ausrichten
+          const gw = 14 / this.skala;
+          for (const nb of [pk[(a.index - 1 + n) % n], pk[(a.index + 1) % n]]) {
+            if (Math.abs(x - nb[0]) < gw) x = nb[0];
+            if (Math.abs(y - nb[1]) < gw) y = nb[1];
+          }
+        }
+        pk[a.index] = [x, y];
+        this.app.statusInfo?.(`Ecke ${a.index + 1}: ${fmtCm(x)} / ${fmtCm(y)}`);
+        this.zeichnen();
+        return;
+      }
       if (!a) {
         const g = this.griffAn(px, py);
         const it = g ? null : this.itemAn(wx, wy);
@@ -472,6 +662,7 @@ export class Plan2D {
       if (!a) return;
       if (a.art === 'rahmen') { this.zeichnen(); return; }
       if (a.art === 'pan') return;
+      if (a.art === 'ecke') { this.app.raumGeaendert(); return; }
       if (a.art === 'ziehen' && !a.bewegt) return;
       this.app.geaendert(true);
     };
@@ -480,6 +671,12 @@ export class Plan2D {
     cv.addEventListener('pointerleave', () => { if (this.hover) { this.hover = null; this.zeichnen(); } });
     cv.addEventListener('dblclick', e => {
       const r = cv.getBoundingClientRect();
+      if (this.raumModus) { // Ecke löschen
+        const g = this.eckeAn(e.clientX - r.left, e.clientY - r.top);
+        const pk = raumPunkte(this.app.projekt.raum);
+        if (g?.art === 'ecke' && pk.length > 3) { pk.splice(g.index, 1); this.app.raumGeaendert(); }
+        return;
+      }
       const it = this.itemAn(...this.zuWelt(e.clientX - r.left, e.clientY - r.top));
       if (it && !WANDFORMEN.has(it.form)) { it.rot = (it.rot + 90) % 360; this.app.geaendert(true); }
     });
@@ -516,7 +713,11 @@ export class Plan2D {
         haupt.x = st.x + dx; haupt.y = st.y + dy;
         const h2 = huelle(haupt);
         const gw = 12 / this.skala; // Fangweite in mm
-        const kandX = [0, raum.b], kandY = [0, raum.t];
+        const kandX = [], kandY = [];
+        for (const k of kanten(raum)) {
+          if (Math.abs(k.d[0]) < 1e-6) kandX.push(k.a[0]);
+          if (Math.abs(k.d[1]) < 1e-6) kandY.push(k.a[1]);
+        }
         for (const o of app.projekt.items) {
           if (app.auswahl.has(o.uid) || WANDFORMEN.has(o.form)) continue;
           const ho = huelle(o);
@@ -548,14 +749,40 @@ export class Plan2D {
         if (y1 - y0 <= raum.t) dy = klemme(dy, -y0, raum.t - y1);
       }
     }
+    const bewegt = new Set(a.start.map(s => s.uid));
     for (const s of a.start) {
       const it = app.projekt.items.find(i => i.uid === s.uid);
       if (!it) continue;
       it.x = s.x + dx; it.y = s.y + dy;
       if (WANDFORMEN.has(it.form)) anWandAusrichten(it, raum);
     }
+    // Stapeln: ausgewählte Teile setzen sich auf die oberste Ablage darunter (Alt = frei)
+    if (!ohneFang) {
+      const items = app.projekt.items;
+      let dzHaupt = 0;
+      for (const s of a.start) {
+        if (s.mitfahrer) continue;
+        const it = items.find(i => i.uid === s.uid);
+        if (it && aufsetzen(it, items, bewegt) !== undefined && it.uid === a.haupt) dzHaupt = (it.z || 0) - s.z;
+      }
+      for (const s of a.start) if (s.mitfahrer) { const it = items.find(i => i.uid === s.uid); if (it) it.z = s.z + dzHaupt; }
+    }
     app.geaendert(false);
   }
+}
+
+function massLinieFrei(c, x0, y0, x1, y1, txt, innen) {
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+  const t = 5, nx = innen[0] * t, ny = innen[1] * t;
+  c.beginPath(); c.moveTo(x0 - nx, y0 - ny); c.lineTo(x0 + nx, y0 + ny); c.moveTo(x1 - nx, y1 - ny); c.lineTo(x1 + nx, y1 + ny); c.stroke();
+  let w = Math.atan2(y1 - y0, x1 - x0);
+  if (w > Math.PI / 2) w -= Math.PI; if (w <= -Math.PI / 2) w += Math.PI; // Text nie kopfüber
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+  if (Math.hypot(x1 - x0, y1 - y0) < c.measureText(txt).width + 14) return;
+  c.save(); c.translate(mx, my); c.rotate(w);
+  const bw = c.measureText(txt).width + 10;
+  c.fillStyle = '#eceef0'; c.fillRect(-bw / 2, -8, bw, 16);
+  c.fillStyle = '#2f353b'; c.fillText(txt, 0, 0); c.restore();
 }
 
 function massLinie(c, x0, y0, x1, y1, txt, senkrecht = false) {
