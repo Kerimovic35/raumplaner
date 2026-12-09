@@ -1,7 +1,7 @@
 // Raumplaner – Hauptlogik und Oberfläche
 import { Plan2D, fmtM, fmtCm } from './plan2d.js';
 import { Ansicht3D } from './ansicht3d.js';
-import { kiAnfrage, aktionenAnwenden, kiEinstellungen, kiEinstellungenSpeichern, MODELLE } from './ki.js';
+import { kiAnfrage, aktionenAnwenden, kiEinstellungen, kiEinstellungenSpeichern, kiServerStatus, MODELLE, KI_SERVER_STANDARD } from './ki.js';
 import { palettenFuer, BOEDEN, WAENDE } from './farben.js';
 import {
   RAUMELEMENTE, WANDFORMEN, STAPELBAR, ABLAGE, raumPunkte, raumFlaeche, raumNormalisieren, imRaum, ecken, aufsetzen, schwerkraft, rechteck, neuesProjekt, itemAusProdukt, Verlauf, neueUid, konflikte, huelle, ueberlappen,
@@ -271,7 +271,7 @@ class App {
       $('#tab-eigenschaften').hidden = b.dataset.tab !== 'eigenschaften';
       $('#tab-stueckliste').hidden = b.dataset.tab !== 'stueckliste';
       $('#tab-ki').hidden = b.dataset.tab !== 'ki';
-      if (b.dataset.tab === 'ki') { this.kiZeichnen(); $('#kiText')?.focus(); }
+      if (b.dataset.tab === 'ki') { this.kiZeichnen(); this.kiStatusPruefen(); $('#kiText')?.focus(); }
     }));
     $('#projektname').addEventListener('change', e => { this.projekt.name = e.target.value.trim() || 'Unbenannt'; this.geaendert(true); });
     $('#suche').addEventListener('input', () => this.produkteZeichnen());
@@ -719,11 +719,20 @@ class App {
       'Nimm nur coneon-Möbel und plane zwei Steh-Sitz-Arbeitsplätze',
     ];
     const lf = this.lieferanten.size ? [...this.lieferanten].join(', ') : 'alle Lieferanten';
+    const st = this.kiStatus;
+    const server = e.verbindung !== 'eigen';
+    let statusHtml;
+    if (!server) statusHtml = e.schluessel ? '<p class="ki-status ok">● Eigener API-Schlüssel</p>' : '<p class="hinweis warn">Noch kein API-Schlüssel hinterlegt – bitte unten bei „Einstellungen“ eintragen.</p>';
+    else if (!st) statusHtml = '<p class="ki-status">○ Verbindung zum KI-Dienst wird geprüft …</p>';
+    else if (!st.erreichbar) statusHtml = `<p class="hinweis warn">Der KI-Dienst (${esc(e.server)}) ist nicht erreichbar. Läuft er in Coolify, und ist die Adresse richtig?</p>`;
+    else if (!st.bereit) statusHtml = '<p class="hinweis warn">Der KI-Dienst läuft, aber auf dem Server ist noch kein Anthropic-Schlüssel (ANTHROPIC_API_KEY) hinterlegt.</p>';
+    else if (st.passwort && !e.passwort) statusHtml = '<p class="hinweis warn">Der KI-Dienst ist passwortgeschützt – bitte unten bei „Einstellungen“ das Zugangspasswort eintragen.</p>';
+    else statusHtml = '<p class="ki-status ok">● Verbunden mit dem Raumplaner-KI-Dienst</p>';
     box.innerHTML = `
       <section class="block ki-kopf">
         <h2>KI-Assistent</h2>
         <p class="hinweis">Beschreiben Sie, wie der Raum aussehen soll – Form, Größe, Fenster, Arbeitsplätze, Möbel oder Deko. Die KI plant mit dem Katalog (${esc(lf)}) und setzt es im Plan um. Jede KI-Änderung lässt sich mit ↶ rückgängig machen.</p>
-        ${e.schluessel ? '' : '<p class="hinweis warn">Noch kein API-Schlüssel hinterlegt – bitte unten bei „Einstellungen“ eintragen.</p>'}
+        ${statusHtml}
       </section>
       <section class="block ki-chat" id="kiChat">
         ${this.kiVerlauf.length ? this.kiVerlauf.map(v => `
@@ -743,17 +752,32 @@ class App {
         <p class="hinweis-klein">Strg+Enter sendet. Ein Foto oder Scan eines Grundrisses hilft der KI, die Raumform zu übernehmen.</p>
       </section>
       <section class="block">
-        <details class="ki-einstellungen" ${e.schluessel ? '' : 'open'}>
+        <details class="ki-einstellungen" ${(server ? (st && st.erreichbar && (!st.passwort || e.passwort)) : e.schluessel) ? '' : 'open'}>
           <summary>Einstellungen</summary>
+          <label>Verbindung
+            <select id="kiVerbindung">
+              <option value="server" ${server ? 'selected' : ''}>Raumplaner-KI-Dienst (eigener Server)</option>
+              <option value="eigen" ${server ? '' : 'selected'}>Eigener Anthropic-API-Schlüssel</option>
+            </select>
+          </label>
+          ${server ? `
+          <label>Adresse des KI-Dienstes
+            <input type="url" id="kiServer" value="${esc(e.server)}" placeholder="${KI_SERVER_STANDARD}" spellcheck="false">
+          </label>
+          ${st?.passwort || e.passwort ? `<label>Zugangspasswort
+            <input type="password" id="kiPasswort" value="${esc(e.passwort)}" autocomplete="off">
+          </label>` : ''}` : `
           <label>Anthropic API-Schlüssel
             <input type="password" id="kiSchluessel" value="${esc(e.schluessel)}" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
-          </label>
+          </label>`}
           <label>Modell
             <select id="kiModell">${Object.entries(MODELLE).map(([k, n]) => `<option value="${k}" ${k === e.modell ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
           </label>
           <label class="schalter"><input type="checkbox" id="kiGruendlich" ${e.gruendlich ? 'checked' : ''}> Gründlicher planen (langsamer, etwas teurer)</label>
-          <p class="hinweis">Der Schlüssel bleibt nur in diesem Browser gespeichert und wird ausschließlich an die Anthropic-API gesendet. Die Kosten laufen über Ihr Anthropic-Konto (console.anthropic.com) – je Anfrage meist wenige Cent.</p>
-          ${e.schluessel ? '<button id="kiSchluesselWeg" class="klein gefahr">Schlüssel löschen</button>' : ''}
+          <p class="hinweis">${server
+            ? 'Der Anthropic-Schlüssel liegt nur auf Ihrem Server. Die Kosten laufen über das dort hinterlegte Anthropic-Konto.'
+            : 'Der Schlüssel bleibt nur in diesem Browser gespeichert und wird ausschließlich an die Anthropic-API gesendet. Die Kosten laufen über Ihr Anthropic-Konto.'}</p>
+          ${!server && e.schluessel ? '<button id="kiSchluesselWeg" class="klein gefahr">Schlüssel löschen</button>' : ''}
         </details>
       </section>`;
     if (this.kiVerlauf.length) $('#kiText').scrollIntoView({ block: 'nearest' });
@@ -763,9 +787,29 @@ class App {
     $('#kiText').addEventListener('keydown', ev => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') this.kiSenden(); });
     $('#kiBild')?.addEventListener('change', ev => this.kiBildLaden(ev.target.files[0]));
     $('#kiBildWeg')?.addEventListener('click', () => { this.kiBild = null; this.kiZeichnen(); });
-    const speichern = () => kiEinstellungenSpeichern({ schluessel: $('#kiSchluessel').value.trim(), modell: $('#kiModell').value, gruendlich: $('#kiGruendlich').checked });
-    ['kiSchluessel', 'kiModell', 'kiGruendlich'].forEach(id => $('#' + id).addEventListener('change', () => { speichern(); this.kiZeichnen(); }));
+    const speichern = () => {
+      const alt = kiEinstellungen();
+      const neu = {
+        ...alt, verbindung: $('#kiVerbindung').value, modell: $('#kiModell').value, gruendlich: $('#kiGruendlich').checked,
+        ...($('#kiSchluessel') ? { schluessel: $('#kiSchluessel').value.trim() } : {}),
+        ...($('#kiServer') ? { server: $('#kiServer').value.trim() || KI_SERVER_STANDARD } : {}),
+        ...($('#kiPasswort') ? { passwort: $('#kiPasswort').value } : {}),
+      };
+      kiEinstellungenSpeichern(neu);
+      return alt.server !== neu.server || alt.verbindung !== neu.verbindung;
+    };
+    ['kiVerbindung', 'kiSchluessel', 'kiServer', 'kiPasswort', 'kiModell', 'kiGruendlich'].forEach(id => $('#' + id)?.addEventListener('change', () => {
+      const neuPruefen = speichern(); this.kiZeichnen(); if (neuPruefen) this.kiStatusPruefen();
+    }));
     $('#kiSchluesselWeg')?.addEventListener('click', () => { kiEinstellungenSpeichern({ ...kiEinstellungen(), schluessel: '' }); this.kiZeichnen(); });
+  }
+
+  async kiStatusPruefen() {
+    const e = kiEinstellungen();
+    if (e.verbindung === 'eigen') return;
+    this.kiStatus = null; this.kiZeichnen();
+    this.kiStatus = await kiServerStatus(e.server);
+    if (!$('#tab-ki').hidden) this.kiZeichnen();
   }
 
   kiBildLaden(datei) {
@@ -784,7 +828,7 @@ class App {
     const text = $('#kiText')?.value.trim();
     if (!text || this.kiLaeuft) return;
     const e = kiEinstellungen();
-    if (!e.schluessel) { this.toast('Bitte zuerst den API-Schlüssel in den Einstellungen eintragen.'); return; }
+    if (e.verbindung === 'eigen' && !e.schluessel) { this.toast('Bitte zuerst den API-Schlüssel in den Einstellungen eintragen.'); return; }
     const eintrag = { frage: text, bildName: this.kiBild?.name };
     this.kiVerlauf.push(eintrag);
     const abbruch = new AbortController();
@@ -1049,6 +1093,8 @@ class App {
 function kiFehlertext(err) {
   if (err?.name === 'AbortError' || /abort/i.test(err?.message || '')) return 'Abgebrochen.';
   const st = err?.status;
+  const serverText = err?.error?.error?.type === 'raumplaner_server' ? err.error.error.message : null;
+  if (serverText) return serverText;
   if (st === 401) return 'Der API-Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.';
   if (st === 403) return 'Der API-Schlüssel hat keine Berechtigung für dieses Modell.';
   if (st === 429) return 'Zu viele Anfragen oder Guthaben aufgebraucht. Bitte kurz warten oder das Guthaben im Anthropic-Konto prüfen.';
