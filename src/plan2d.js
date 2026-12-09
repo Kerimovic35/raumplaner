@@ -216,6 +216,15 @@ export class Plan2D {
         c.fillStyle = '#7aa866'; c.beginPath(); c.arc(0, 0, r * 0.3, 0, Math.PI * 2); c.fill(); c.stroke();
         break;
       }
+      case 'pouf': {
+        if (it.rund) { c.beginPath(); c.ellipse(0, 0, hb, ht, 0, 0, Math.PI * 2); c.fill(); c.stroke(); }
+        else {
+          rrect(-hb, -ht, it.b, it.t, Math.min(hb, ht) * 0.25);
+          const n = Math.max(1, Math.round(it.b / it.t));
+          for (let i = 1; i < n; i++) { const x = -hb + it.b / n * i; c.beginPath(); c.moveTo(x, -ht); c.lineTo(x, ht); c.stroke(); }
+        }
+        break;
+      }
       case 'floorlamp': {
         // Standfuß, Leuchtensäule und Leuchtenkopf (gestrichelt, hängt oben)
         c.fillStyle = mischen(fuell, '#ffffff', 0.35);

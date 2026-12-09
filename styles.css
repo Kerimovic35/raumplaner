@@ -222,3 +222,22 @@ dialog::backdrop { background: rgba(20, 28, 36, .4); }
   .tastenhilfe { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---------- Lieferantenfilter ---------- */
+.lieferfilter { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--linie); }
+.filter-titel { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
+.lieferanten { display: flex; flex-wrap: wrap; gap: 4px; }
+.lieferanten button { font-size: 12px; padding: 3px 9px; border-radius: 999px; border-color: var(--linie); color: var(--text-2); }
+.lieferanten button span { color: var(--text-3); font-size: 11px; margin-left: 2px; }
+.lieferanten button.aktiv { background: var(--akzent); border-color: var(--akzent); color: #fff; }
+.lieferanten button.aktiv span { color: rgba(255,255,255,.8); }
+#hersteller { flex: 1 1 100%; font-size: 12.5px; padding: 4px 8px; }
+.produkt-zeile { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+.lieferant-chip { font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: #eef0f2; color: var(--text-2); line-height: 17px; white-space: nowrap; }
+.lieferant-chip.l-coneon { background: #e9f3ee; color: #2c6b4a; }
+.lieferant-chip.l-inwerk { background: #fdf0e6; color: #9a4f17; }
+.geschaetzt { font-size: 10.5px; color: #9a6a12; text-decoration: none; border-bottom: 1px dotted currentColor; cursor: help; }
+.lieferant-info { font-size: 12.5px; color: var(--text-2); margin: 0 0 4px; }
+.stueckliste .lieferant-zeile td { background: #f5f6f7; font-weight: 600; font-size: 12px; border-top: 1px solid var(--linie-stark); }
+.stueckliste .lieferant-zeile small { display: inline; margin-left: 6px; font-weight: 400; }
+.stueckliste tfoot small { display: block; font-weight: 400; }

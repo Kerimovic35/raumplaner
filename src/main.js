@@ -24,6 +24,9 @@ class App {
     this.konflikte = new Set();
     this.ansicht = '2d';
     this.gruppe = 'Alle';
+    const filter = JSON.parse(localStorage.getItem('raumplaner.filter.v1') || '{}');
+    this.lieferanten = new Set(filter.lieferanten || []); // leer = alle
+    this.hersteller = filter.hersteller || '';
     this.verlauf = new Verlauf();
     this.verlauf.merken(this.projekt);
     this.ablage = null;
@@ -152,7 +155,7 @@ class App {
   // Arbeitsplatz-Set: Schreibtisch + Drehstuhl + Rollcontainer
   setEinfuegen(art) {
     const r = this.projekt.raum;
-    const finde = (form, wort) => KATALOG.produkte.find(p => p.form === form && (!wort || new RegExp(wort, 'i').test(p.typ + ' ' + p.name)));
+    const finde = (form, wort) => this.findeProdukt(form, wort);
     const tisch = art === 'hv' ? finde('desk', 'höhenverstell') : finde('desk', '^Schreibtisch');
     const stuhl = finde('chair', 'drehstuhl') || finde('chair');
     const cont = finde('container', 'rollcontainer');
@@ -271,19 +274,55 @@ class App {
     $('#sets').innerHTML = `<span class="sets-titel">Schnell einfügen</span>
       <button data-set="ap">Arbeitsplatz</button><button data-set="hv">Steh-Sitz-Arbeitsplatz</button><button data-set="besprechung">Besprechung 4 P.</button>`;
     $('#sets').querySelectorAll('[data-set]').forEach(b => b.addEventListener('click', () => this.setEinfuegen(b.dataset.set)));
-    const anz = KATALOG.produkte.length;
-    $('#katalogfuss').innerHTML = anz
-      ? `${anz} Produkte von <a href="https://www.inwerk-bueromoebel.de" target="_blank" rel="noopener">inwerk-bueromoebel.de</a> · Stand ${esc(new Date(KATALOG.stand).toLocaleDateString('de-DE'))}. Maße/Preise ohne Gewähr.`
+    const lf = KATALOG.lieferanten || {};
+    $('#katalogfuss').innerHTML = KATALOG.produkte.length
+      ? Object.entries(lf).map(([n, l]) => `${l.anzahl} von <a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(n)}</a> (Stand ${esc(new Date(l.stand).toLocaleDateString('de-DE'))})`).join(' · ') + '. Maße/Preise ohne Gewähr.'
       : 'Katalog nicht geladen (data/katalog.js fehlt).';
+    $('#hersteller').addEventListener('change', e => { this.hersteller = e.target.value; this.filterMerken(); this.produkteZeichnen(); });
+    this.lieferfilterZeichnen();
     this.produkteZeichnen();
+  }
+
+  lieferfilterZeichnen() {
+    const namen = Object.keys(KATALOG.lieferanten || {});
+    const anzahl = n => KATALOG.produkte.filter(p => p.lieferant === n).length;
+    $('#lieferanten').innerHTML = `<button data-lieferant="" class="${this.lieferanten.size ? '' : 'aktiv'}">Alle</button>` +
+      namen.map(n => `<button data-lieferant="${esc(n)}" class="${this.lieferanten.has(n) ? 'aktiv' : ''}" aria-pressed="${this.lieferanten.has(n)}">${esc(n)} <span>${anzahl(n)}</span></button>`).join('');
+    $('#lieferanten').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      const n = b.dataset.lieferant;
+      if (!n) this.lieferanten.clear();
+      else if (this.lieferanten.has(n)) this.lieferanten.delete(n);
+      else this.lieferanten.add(n);
+      if (this.lieferanten.size === namen.length) this.lieferanten.clear();
+      this.filterMerken(); this.lieferfilterZeichnen(); this.produkteZeichnen();
+    }));
+    // Herstellerliste passend zu den gewählten Lieferanten
+    const zaehler = new Map();
+    for (const p of KATALOG.produkte) if (this.passtLieferant(p)) zaehler.set(p.hersteller, (zaehler.get(p.hersteller) || 0) + 1);
+    if (this.hersteller && !zaehler.has(this.hersteller)) this.hersteller = '';
+    $('#hersteller').innerHTML = `<option value="">Alle Hersteller</option>` +
+      [...zaehler].sort((a, b) => a[0].localeCompare(b[0], 'de')).map(([h, n]) => `<option value="${esc(h)}" ${h === this.hersteller ? 'selected' : ''}>${esc(h)} (${n})</option>`).join('');
+  }
+
+  passtLieferant(p) { return !p.lieferant || !this.lieferanten.size || this.lieferanten.has(p.lieferant); }
+  passtFilter(p) { return this.passtLieferant(p) && (!p.lieferant || !this.hersteller || p.hersteller === this.hersteller); }
+  filterMerken() { localStorage.setItem('raumplaner.filter.v1', JSON.stringify({ lieferanten: [...this.lieferanten], hersteller: this.hersteller })); }
+
+  // Produkt für Vorlagen/Sets: bevorzugt aus dem gefilterten Sortiment, mit Herstellermaßen
+  findeProdukt(form, wort) {
+    const passt = p => p.form === form && (!wort || new RegExp(wort, 'i').test(p.typ + ' ' + p.name));
+    const gut = p => !/Richtwert|geschätzt/.test(p.masseQuelle || '');
+    const pool = KATALOG.produkte.filter(p => this.passtFilter(p));
+    const nurForm = p => p.form === form;
+    return pool.find(p => passt(p) && gut(p)) || pool.find(passt) || pool.find(p => nurForm(p) && gut(p)) || pool.find(nurForm) || KATALOG.produkte.find(passt);
   }
 
   produkteZeichnen() {
     const q = $('#suche').value.trim().toLowerCase();
     const worte = q.split(/\s+/).filter(Boolean);
     // Bei einer Suche wird im ganzen Katalog gesucht
-    let liste = PRODUKTE.filter(p => (worte.length || this.gruppe === 'Alle' || p.gruppe === this.gruppe));
-    if (worte.length) liste = liste.filter(p => worte.every(w => (p.name + ' ' + p.typ + ' ' + p.gruppe).toLowerCase().includes(w)));
+    let liste = PRODUKTE.filter(p => (worte.length || this.gruppe === 'Alle' || p.gruppe === this.gruppe) && this.passtFilter(p));
+    if (worte.length) liste = liste.filter(p => worte.every(w => (p.name + ' ' + p.typ + ' ' + p.gruppe + ' ' + (p.lieferant || '') + ' ' + (p.hersteller || '')).toLowerCase().includes(w)));
     if (this.gruppe === 'Alle' && !worte.length) liste = liste.filter(p => p.gruppe !== 'Raumelemente').concat(RAUMELEMENTE);
     // nach Typ gruppiert
     const nachTyp = new Map();
@@ -296,8 +335,11 @@ class App {
           <div class="produkt-bild">${p.bild ? `<img loading="lazy" src="${esc(p.bild)}" alt="" referrerpolicy="no-referrer">` : symbolSvg(p.form)}</div>
           <div class="produkt-text">
             <div class="produkt-name">${esc(p.name)}</div>
-            <div class="produkt-masse">${massText(p)}</div>
-            ${p.preis ? `<div class="produkt-preis">ab ${euro(p.preis)}</div>` : ''}
+            <div class="produkt-masse">${massText(p)}${masseUnsicher(p) ? ' <abbr class="geschaetzt" title="' + esc(p.masseQuelle) + '">ca.</abbr>' : ''}</div>
+            <div class="produkt-zeile">
+              ${p.lieferant ? `<span class="lieferant-chip l-${esc(p.lieferant.toLowerCase())}">${esc(p.lieferant)}${p.hersteller && p.hersteller !== p.lieferant ? ' · ' + esc(p.hersteller) : ''}</span>` : ''}
+              ${p.preis ? `<span class="produkt-preis">ab ${euro(p.preis)}</span>` : (p.lieferant === 'coneon' ? '<span class="produkt-preis">Preis auf Anfrage</span>' : '')}
+            </div>
           </div>
         </div>`).join('');
     }
@@ -377,7 +419,9 @@ class App {
           ${this.konflikte.has(it.uid) ? '<span class="typ-chip warn">Kollision</span>' : ''}
         </div>
         <h2 class="item-name">${esc(it.name)}</h2>
-        ${it.url ? `<a class="extern" href="${esc(it.url)}" target="_blank" rel="noopener">Im Inwerk-Shop ansehen ↗</a>` : ''}
+        ${it.lieferant ? `<p class="lieferant-info">Lieferant: <strong>${esc(it.lieferant)}</strong>${it.hersteller && it.hersteller !== it.lieferant ? ` · Hersteller: ${esc(it.hersteller)}` : ''}${quelleSeite(it)}</p>` : ''}
+        ${it.url ? `<a class="extern" href="${esc(it.url)}" target="_blank" rel="noopener">${it.lieferant === 'coneon' ? 'coneon.de – Angebot anfragen' : 'Im Inwerk-Shop ansehen'} ↗</a>` : ''}
+        ${!it.preis && it.lieferant === 'coneon' ? '<p class="preis"><small>Preis auf Anfrage bei coneon</small></p>' : ''}
         ${it.preis ? `<p class="preis">ab ${euro(it.preis)} <small>netto, laut Shop</small></p>` : ''}
       </section>
       <section class="block">
@@ -388,8 +432,8 @@ class App {
           <label>Höhe<span class="einheit-feld"><input type="number" data-feld="h" value="${mmInCm(it.h)}" step="1"><i>cm</i></span></label>
         </div>
         ${konfig ? `<p class="hinweis">Konfigurierbar: Breite ${fmtCm(it.bMin)}–${fmtCm(it.bMax)}, Tiefe ${fmtCm(it.tMin)}–${fmtCm(it.tMax)}.</p>` : ''}
-        ${quelle?.masseText ? `<details class="masse-quelle"><summary>Maßangabe im Shop</summary><p>${esc(quelle.masseText)}</p></details>` : ''}
-        ${quelle?.masseQuelle && quelle.masseQuelle !== 'Herstellerangabe' ? `<p class="hinweis warn">${esc(quelle.masseQuelle)} – bitte prüfen.</p>` : ''}
+        ${quelle?.masseText ? `<details class="masse-quelle"><summary>Maßangabe ${it.lieferant === 'coneon' ? 'im Katalog' : 'im Shop'}</summary><p>${esc(quelle.masseText)}</p></details>` : ''}
+        ${quelle && masseUnsicher(quelle) ? `<p class="hinweis warn">${esc(quelle.masseQuelle)} – bitte prüfen.</p>` : ''}
       </section>
       <section class="block">
         <h3>Position</h3>
@@ -485,37 +529,46 @@ class App {
     for (const it of this.projekt.items) {
       if (String(it.pid).startsWith('r-')) continue;
       const key = [it.pid, it.b, it.t, it.farbe, it.gestell].join('|');
-      if (!m.has(key)) m.set(key, { ...it, anzahl: 0 });
+      const p = produktNachId.get(String(it.pid));
+      if (!m.has(key)) m.set(key, { ...it, lieferant: it.lieferant || p?.lieferant || 'Inwerk', hersteller: it.hersteller || p?.hersteller || '', anzahl: 0 });
       m.get(key).anzahl++;
     }
-    return [...m.values()].sort((a, b) => a.gruppe.localeCompare(b.gruppe) || a.typ.localeCompare(b.typ));
+    return [...m.values()].sort((a, b) => a.lieferant.localeCompare(b.lieferant) || a.gruppe.localeCompare(b.gruppe) || a.typ.localeCompare(b.typ));
   }
 
   stuecklisteZeichnen() {
     const liste = this.stueckliste();
     const summe = liste.reduce((s, z) => s + (z.preis || 0) * z.anzahl, 0);
     const anzahl = liste.reduce((s, z) => s + z.anzahl, 0);
+    const nachLieferant = new Map();
+    for (const z of liste) { if (!nachLieferant.has(z.lieferant)) nachLieferant.set(z.lieferant, []); nachLieferant.get(z.lieferant).push(z); }
+    const ohnePreis = liste.filter(z => !z.preis).reduce((s, z) => s + z.anzahl, 0);
     $('#anzahlBadge').textContent = anzahl;
     $('#tab-stueckliste').innerHTML = liste.length ? `
       <section class="block">
         <table class="stueckliste">
           <thead><tr><th>Anz.</th><th>Artikel</th><th class="zahl">Summe</th></tr></thead>
-          <tbody>${liste.map(z => `<tr>
+          ${[...nachLieferant].map(([lf, zs]) => {
+            const teil = zs.reduce((s, z) => s + (z.preis || 0) * z.anzahl, 0);
+            return `<tbody>
+            <tr class="lieferant-zeile"><td colspan="2">${esc(lf)} <small>${zs.reduce((s, z) => s + z.anzahl, 0)} Teile</small></td><td class="zahl">${teil ? euro(teil) : 'auf Anfrage'}</td></tr>
+            ${zs.map(z => `<tr>
             <td class="zahl">${z.anzahl}×</td>
             <td><a href="${esc(z.url || '#')}" target="_blank" rel="noopener">${esc(z.name)}</a>
-              <small>${esc(z.typ)} · ${mmInCm(z.b)}×${mmInCm(z.t)}×${mmInCm(z.h)} cm · ${esc(z.farbe)}${z.gestell ? ' / ' + esc(z.gestell) : ''}</small></td>
-            <td class="zahl">${z.preis ? euro(z.preis * z.anzahl) : '–'}</td></tr>`).join('')}</tbody>
-          <tfoot><tr><td></td><td>Summe (ab-Preise, netto)</td><td class="zahl">${euro(summe)}</td></tr></tfoot>
+              <small>${esc(z.typ)} · ${mmInCm(z.b)}×${mmInCm(z.t)}×${mmInCm(z.h)} cm · ${esc(z.farbe)}${z.gestell ? ' / ' + esc(z.gestell) : ''}${z.hersteller && z.hersteller !== z.lieferant ? ' · ' + esc(z.hersteller) : ''}</small></td>
+            <td class="zahl">${z.preis ? euro(z.preis * z.anzahl) : '–'}</td></tr>`).join('')}</tbody>`;
+          }).join('')}
+          <tfoot><tr><td></td><td>Summe (ab-Preise, netto)${ohnePreis ? `<small>ohne ${ohnePreis} Teile mit Preis auf Anfrage</small>` : ''}</td><td class="zahl">${summe || !ohnePreis ? euro(summe) : 'auf Anfrage'}</td></tr></tfoot>
         </table>
-        <p class="hinweis">Preise sind „ab“-Preise aus dem Shop (Stand ${esc(new Date(KATALOG.stand || Date.now()).toLocaleDateString('de-DE'))}). Größe, Dekor und Ausstattung ändern den Preis – verbindlich ist der Konfigurator auf inwerk-bueromoebel.de.</p>
+        <p class="hinweis">Inwerk: „ab“-Preise aus dem Shop (Stand ${esc(new Date(KATALOG.stand || Date.now()).toLocaleDateString('de-DE'))}), verbindlich ist der Konfigurator auf inwerk-bueromoebel.de.${nachLieferant.has('coneon') ? ' coneon: Der Katalog enthält keine Preise – Angebot bei coneon anfragen.' : ''}</p>
         <div class="knopfreihe"><button data-cmd2="csv">CSV exportieren</button><button data-cmd2="druck">Druckansicht</button></div>
       </section>` : '<section class="block"><p class="leer">Noch keine Möbel im Raum.</p></section>';
     $('#tab-stueckliste').querySelectorAll('[data-cmd2]').forEach(b => b.addEventListener('click', () => this.befehl(b.dataset.cmd2)));
   }
 
   csvExport() {
-    const zeilen = [['Anzahl', 'Artikel', 'Typ', 'Breite cm', 'Tiefe cm', 'Höhe cm', 'Farbe', 'Gestell', 'Einzelpreis ab (netto)', 'Summe', 'Link']];
-    for (const z of this.stueckliste()) zeilen.push([z.anzahl, z.name, z.typ, mmInCm(z.b), mmInCm(z.t), mmInCm(z.h), z.farbe, z.gestell || '', z.preis ? z.preis.toFixed(2).replace('.', ',') : '', z.preis ? (z.preis * z.anzahl).toFixed(2).replace('.', ',') : '', z.url || '']);
+    const zeilen = [['Lieferant', 'Hersteller', 'Anzahl', 'Artikel', 'Typ', 'Breite cm', 'Tiefe cm', 'Höhe cm', 'Farbe', 'Gestell', 'Einzelpreis ab (netto)', 'Summe', 'Link']];
+    for (const z of this.stueckliste()) zeilen.push([z.lieferant, z.hersteller || '', z.anzahl, z.name, z.typ, mmInCm(z.b), mmInCm(z.t), mmInCm(z.h), z.farbe, z.gestell || '', z.preis ? z.preis.toFixed(2).replace('.', ',') : '', z.preis ? (z.preis * z.anzahl).toFixed(2).replace('.', ',') : '', z.url || '']);
     const csv = '﻿' + zeilen.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n');
     this.herunterladen('data:text/csv;charset=utf-8,' + encodeURIComponent(csv), dateiname(this.projekt.name, 'stueckliste.csv'));
   }
@@ -557,7 +610,7 @@ class App {
         <h1>${esc(this.projekt.name)}</h1><p>Raum ${fmtM(r.b)} × ${fmtM(r.t)} (${(r.b * r.t / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 2 })} m²), Raumhöhe ${fmtM(r.h)} · ${arbeitsplaetze(this.projekt)} Arbeitsplätze · erstellt ${new Date().toLocaleDateString('de-DE')}</p>
         <img src="${plan}" alt="Grundriss"><img src="${bild3d}" alt="3D-Ansicht">
         <h2 class="seite">Stückliste</h2><table><thead><tr><th>Anz.</th><th>Artikel</th><th class="z">Einzel ab</th><th class="z">Summe</th></tr></thead><tbody>
-        ${liste.map(z => `<tr><td>${z.anzahl}×</td><td>${esc(z.name)}<small>${esc(z.typ)} · ${mmInCm(z.b)}×${mmInCm(z.t)}×${mmInCm(z.h)} cm · ${esc(z.farbe)}${z.gestell ? ' / ' + esc(z.gestell) : ''}${z.url ? ' · ' + esc(z.url) : ''}</small></td><td class="z">${euro(z.preis)}</td><td class="z">${z.preis ? euro(z.preis * z.anzahl) : '–'}</td></tr>`).join('')}
+        ${liste.map(z => `<tr><td>${z.anzahl}×</td><td>${esc(z.name)}<small>${esc(z.lieferant)}${z.hersteller && z.hersteller !== z.lieferant ? ' / ' + esc(z.hersteller) : ''} · ${esc(z.typ)} · ${mmInCm(z.b)}×${mmInCm(z.t)}×${mmInCm(z.h)} cm · ${esc(z.farbe)}${z.gestell ? ' / ' + esc(z.gestell) : ''}${z.url ? ' · ' + esc(z.url) : ''}</small></td><td class="z">${z.preis ? euro(z.preis) : 'auf Anfrage'}</td><td class="z">${z.preis ? euro(z.preis * z.anzahl) : '–'}</td></tr>`).join('')}
         </tbody><tfoot><tr><td></td><td>Summe (ab-Preise, netto, ohne Gewähr)</td><td></td><td class="z">${euro(summe)}</td></tr></tfoot></table>
         <script>setTimeout(()=>print(),400)<\/script></body></html>`);
       w.document.close();
@@ -617,7 +670,7 @@ class App {
     add('r-tuer', 900, r.t, 180);
     add('r-fenster', r.b * 0.3, 0); if (r.b > 4500) add('r-fenster', r.b * 0.72, 0);
     add('r-heizkoerper', r.b * 0.3, 0);
-    const finde = (form, wort) => KATALOG.produkte.find(p => p.form === form && (!wort || new RegExp(wort, 'i').test(p.typ + ' ' + p.name)));
+    const finde = (form, wort) => this.findeProdukt(form, wort);
     const tisch = finde('desk', '^Schreibtisch'), stuhl = finde('chair'), cont = finde('container', 'rollcontainer');
     const schrank = finde('cabinet', 'aktenschrank');
     const platz = (x, y, rot) => {
@@ -632,8 +685,11 @@ class App {
       if (schrank) add(schrank.id, r.b - schrank.b / 2 - 50, r.t - schrank.t / 2, 180);
     } else if (art === 'team') {
       const mx = r.b / 2, my = r.t / 2 + 100;
-      platz(mx - 800, my - 400, 180); platz(mx + 800, my - 400, 180);
-      platz(mx - 800, my + 400, 0); platz(mx + 800, my + 400, 0);
+      // Abstände nach dem tatsächlichen Tischmaß (z. B. 2 m Chefschreibtisch)
+      const tb = tisch ? klemme(1600, tisch.bMin ?? tisch.b, tisch.bMax ?? tisch.b) : 1600;
+      const tt = tisch ? klemme(800, tisch.tMin ?? tisch.t, tisch.tMax ?? tisch.t) : 800;
+      platz(mx - tb / 2, my - tt / 2, 180); platz(mx + tb / 2, my - tt / 2, 180);
+      platz(mx - tb / 2, my + tt / 2, 0); platz(mx + tb / 2, my + tt / 2, 0);
       if (schrank) for (let i = 0; i < 2; i++) add(schrank.id, r.b - schrank.b / 2 - 50 - i * schrank.b, r.t - schrank.t / 2, 180);
     } else if (art === 'meeting') {
       const t = finde('table', 'konferenz') || finde('table'), s = finde('visitor');
@@ -689,6 +745,12 @@ class App {
     $('#statusInfo').textContent = `${fmtM(r.b)} × ${fmtM(r.t)} · ${(r.b * r.t / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} m² · ${this.projekt.items.length} Elemente`;
     this.knoepfe();
   }
+}
+
+function masseUnsicher(p) { return !!p.masseQuelle && !/^(Herstellerangabe|Katalogangabe)$/.test(p.masseQuelle); }
+function quelleSeite(it) {
+  const p = produktNachId.get(String(it.pid));
+  return p?.seite ? ` · Katalog S. ${p.seite}` : '';
 }
 
 function massText(p) {

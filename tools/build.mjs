@@ -3,8 +3,25 @@ import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 mkdirSync('dist', { recursive: true });
-const katalog = readFileSync('data/katalog.json', 'utf8');
-writeFileSync('data/katalog.js', 'window.INWERK_KATALOG = ' + JSON.stringify(JSON.parse(katalog)) + ';\n');
+// Inwerk-Katalog + coneon-Katalog zusammenführen, Lieferant und Hersteller setzen
+const inwerk = JSON.parse(readFileSync('data/katalog.json', 'utf8'));
+const coneon = JSON.parse(readFileSync('data/coneon.json', 'utf8'));
+const MARKEN = ['C+P', 'Geramöbel', 'Cascando', 'Waldmann', 'Girsberger', 'Berlin Acoustics', 'WEYEL', 'Caimi', 'Bisley', 'Novus',
+  'Dauphin', 'Artemide', 'Züco', 'Sitland', 'Bose', 'Glamox', 'BuzziSpace'];
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+for (const p of inwerk.produkte) {
+  p.lieferant = 'Inwerk';
+  p.hersteller = /\bMAUL/.test(p.name) ? 'MAUL' : (MARKEN.find(m => new RegExp('(^|[^\\wäöü])' + esc(m) + '($|[^\\wäöü])').test(p.name)) || 'Inwerk');
+}
+const gesamt = {
+  stand: inwerk.stand,
+  lieferanten: {
+    Inwerk: { stand: inwerk.stand, url: 'https://www.inwerk-bueromoebel.de', anzahl: inwerk.produkte.length },
+    coneon: { stand: coneon.stand, url: 'https://www.coneon.de', anzahl: coneon.produkte.length },
+  },
+  produkte: [...inwerk.produkte, ...coneon.produkte],
+};
+writeFileSync('data/katalog.js', 'window.INWERK_KATALOG = ' + JSON.stringify(gesamt) + ';\n');
 await build({ entryPoints: ['src/main.js'], bundle: true, format: 'iife', minify: true, outfile: 'dist/app.js', target: 'es2020', legalComments: 'none' });
 
 const html = readFileSync('index.html', 'utf8');

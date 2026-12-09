@@ -54,7 +54,7 @@ export const WAENDE = {
 // Welche Formen nutzen welche Farbpalette
 export function palettenFuer(form) {
   switch (form) {
-    case 'chair': case 'visitor': case 'stool': case 'armchair': case 'sofa':
+    case 'chair': case 'visitor': case 'stool': case 'armchair': case 'sofa': case 'pouf':
       return { haupt: ['Bezug', STOFFE], neben: ['Gestell', GESTELLE] };
     case 'panel': case 'deskpanel': case 'booth':
       return { haupt: ['Stoff', STOFFE], neben: ['Rahmen', GESTELLE] };
@@ -87,7 +87,7 @@ export function standardFarben(form, name = '') {
       chair: 'Schwarz', visitor: 'Anthrazit', stool: 'Schwarz', armchair: 'Grau', sofa: 'Grau',
       panel: 'Grau', deskpanel: 'Grau', booth: 'Grau', plant: 'Weiß', cabinet: 'Lichtgrau', shelf: 'Lichtgrau',
       container: 'Lichtgrau', counter: 'Weiß', door: 'Weiß', window: 'Weiß', column: 'Lichtgrau', radiator: 'Weiß',
-      board: 'Weiß', coatstand: 'Schwarz', floorlamp: 'Silber',
+      board: 'Weiß', coatstand: 'Schwarz', floorlamp: 'Silber', pouf: 'Petrol',
     }[form] || 'Weiß';
   }
   let neben = null;

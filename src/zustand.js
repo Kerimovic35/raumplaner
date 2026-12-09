@@ -41,8 +41,9 @@ export function itemAusProdukt(p, x, y, rot = 0) {
     x, y, rot,
     farbe: f.haupt, gestell: f.neben,
     preis: p.preis ?? null, url: p.url ?? null, zweifl: !!p.zweifl, gespiegelt: false,
+    lieferant: p.lieferant ?? null, hersteller: p.hersteller ?? null,
     kopfL: p.kopfL ?? null, kopfB: p.kopfB ?? null, rundKopf: !!p.rundKopf,
-    rund: /rund(?!fu)|oval/i.test(p.name) && (p.form === 'table'),
+    rund: p.rund ?? (/rund(?!fu)|oval/i.test(p.name) && p.form === 'table'),
   };
 }
 

@@ -463,6 +463,14 @@ export class Ansicht3D {
         zyl(15, 20, blatt * 0.6, 0, topf + blatt * 0.3, 0, this.mat('#5b4632'), 6);
         break;
       }
+      case 'pouf': {
+        if (it.rund) { const m = zyl(B / 2, B / 2 * 0.95, H, 0, H / 2, 0, hm, 40); m.scale.z = T / B; }
+        else {
+          const n = Math.max(1, Math.round(B / T)), w = B / n;
+          for (let i = 0; i < n; i++) polster(w - 8, H, T, -B / 2 + w * i + w / 2, H / 2, 0, hm, 50);
+        }
+        break;
+      }
       case 'floorlamp': {
         const rund = Math.abs(B - T) < 5;
         if (rund) zyl(B / 2, B / 2, 20, 0, 10, 0, hm, 32); else box(B, 20, T, 0, 10, 0, hm);
