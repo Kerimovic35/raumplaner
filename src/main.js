@@ -1,6 +1,7 @@
 // Raumplaner – Hauptlogik und Oberfläche
 import { Plan2D, fmtM, fmtCm } from './plan2d.js';
 import { Ansicht3D } from './ansicht3d.js';
+import { kiAnfrage, aktionenAnwenden, kiEinstellungen, kiEinstellungenSpeichern, MODELLE } from './ki.js';
 import { palettenFuer, BOEDEN, WAENDE } from './farben.js';
 import {
   RAUMELEMENTE, WANDFORMEN, STAPELBAR, ABLAGE, raumPunkte, raumFlaeche, raumNormalisieren, imRaum, ecken, aufsetzen, schwerkraft, rechteck, neuesProjekt, itemAusProdukt, Verlauf, neueUid, konflikte, huelle, ueberlappen,
@@ -51,6 +52,7 @@ class App {
     this.plan = new Plan2D($('#plan'), this);
     this.d3 = new Ansicht3D($('#ansicht3d'), this);
     this.uiBinden();
+    this.kiVerlauf = []; this.kiBild = null; this.kiLaeuft = null;
     this.katalogZeichnen();
     this.alles();
   }
@@ -268,6 +270,8 @@ class App {
       document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('aktiv', x === b));
       $('#tab-eigenschaften').hidden = b.dataset.tab !== 'eigenschaften';
       $('#tab-stueckliste').hidden = b.dataset.tab !== 'stueckliste';
+      $('#tab-ki').hidden = b.dataset.tab !== 'ki';
+      if (b.dataset.tab === 'ki') { this.kiZeichnen(); $('#kiText')?.focus(); }
     }));
     $('#projektname').addEventListener('change', e => { this.projekt.name = e.target.value.trim() || 'Unbenannt'; this.geaendert(true); });
     $('#suche').addEventListener('input', () => this.produkteZeichnen());
@@ -703,6 +707,117 @@ class App {
     }
   }
 
+  // ---------- KI-Assistent ----------
+  kiZeichnen() {
+    const e = kiEinstellungen();
+    const box = $('#tab-ki');
+    const beispiele = [
+      'Richte ein Teambüro für 6 Personen mit Schränken an der Wand ein',
+      'Mach daraus einen L-förmigen Raum, 8 × 6 m, mit Fensterfront oben',
+      'Besprechungsecke für 4 Personen am Fenster, dazu eine Pflanze',
+      'Stell auf jeden Schreibtisch einen Monitor und eine kleine Pflanze',
+      'Nimm nur coneon-Möbel und plane zwei Steh-Sitz-Arbeitsplätze',
+    ];
+    const lf = this.lieferanten.size ? [...this.lieferanten].join(', ') : 'alle Lieferanten';
+    box.innerHTML = `
+      <section class="block ki-kopf">
+        <h2>KI-Assistent</h2>
+        <p class="hinweis">Beschreiben Sie, wie der Raum aussehen soll – Form, Größe, Fenster, Arbeitsplätze, Möbel oder Deko. Die KI plant mit dem Katalog (${esc(lf)}) und setzt es im Plan um. Jede KI-Änderung lässt sich mit ↶ rückgängig machen.</p>
+        ${e.schluessel ? '' : '<p class="hinweis warn">Noch kein API-Schlüssel hinterlegt – bitte unten bei „Einstellungen“ eintragen.</p>'}
+      </section>
+      <section class="block ki-chat" id="kiChat">
+        ${this.kiVerlauf.length ? this.kiVerlauf.map(v => `
+          <div class="ki-frage">${esc(v.frage)}${v.bildName ? `<small>📎 ${esc(v.bildName)}</small>` : ''}</div>
+          <div class="ki-antwort ${v.fehler ? 'fehler' : ''}">${esc(v.antwort || '')}${v.info ? `<small>${esc(v.info)}</small>` : ''}</div>`).join('')
+        : `<div class="ki-beispiele"><span>Beispiele</span>${beispiele.map(b => `<button data-ki-beispiel="${esc(b)}">${esc(b)}</button>`).join('')}</div>`}
+        ${this.kiLaeuft ? '<div class="ki-antwort laeuft"><span class="punkte"><i></i><i></i><i></i></span> Die KI plant … (das kann bis zu einer Minute dauern)</div>' : ''}
+      </section>
+      <section class="block ki-eingabe">
+        <textarea id="kiText" rows="4" placeholder="z. B. „Großraumbüro für 8 Personen in zwei Tischreihen, Drucker-Ecke und Garderobe an der Tür“" ${this.kiLaeuft ? 'disabled' : ''}></textarea>
+        <div class="knopfreihe">
+          ${this.kiLaeuft ? '<button id="kiStopp" class="gefahr">Abbrechen</button>'
+            : `<button id="kiSenden" class="primaer">Umsetzen</button>
+               <label class="datei-knopf"><input type="file" id="kiBild" accept="image/png,image/jpeg,image/webp" hidden>${this.kiBild ? '📎 ' + esc(this.kiBild.name) : 'Grundriss-Bild anhängen'}</label>
+               ${this.kiBild ? '<button id="kiBildWeg" class="klein">×</button>' : ''}`}
+        </div>
+        <p class="hinweis-klein">Strg+Enter sendet. Ein Foto oder Scan eines Grundrisses hilft der KI, die Raumform zu übernehmen.</p>
+      </section>
+      <section class="block">
+        <details class="ki-einstellungen" ${e.schluessel ? '' : 'open'}>
+          <summary>Einstellungen</summary>
+          <label>Anthropic API-Schlüssel
+            <input type="password" id="kiSchluessel" value="${esc(e.schluessel)}" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Modell
+            <select id="kiModell">${Object.entries(MODELLE).map(([k, n]) => `<option value="${k}" ${k === e.modell ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+          </label>
+          <label class="schalter"><input type="checkbox" id="kiGruendlich" ${e.gruendlich ? 'checked' : ''}> Gründlicher planen (langsamer, etwas teurer)</label>
+          <p class="hinweis">Der Schlüssel bleibt nur in diesem Browser gespeichert und wird ausschließlich an die Anthropic-API gesendet. Die Kosten laufen über Ihr Anthropic-Konto (console.anthropic.com) – je Anfrage meist wenige Cent.</p>
+          ${e.schluessel ? '<button id="kiSchluesselWeg" class="klein gefahr">Schlüssel löschen</button>' : ''}
+        </details>
+      </section>`;
+    if (this.kiVerlauf.length) $('#kiText').scrollIntoView({ block: 'nearest' });
+    box.querySelectorAll('[data-ki-beispiel]').forEach(b => b.addEventListener('click', () => { $('#kiText').value = b.dataset.kiBeispiel; $('#kiText').focus(); }));
+    $('#kiSenden')?.addEventListener('click', () => this.kiSenden());
+    $('#kiStopp')?.addEventListener('click', () => this.kiLaeuft?.abort());
+    $('#kiText').addEventListener('keydown', ev => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') this.kiSenden(); });
+    $('#kiBild')?.addEventListener('change', ev => this.kiBildLaden(ev.target.files[0]));
+    $('#kiBildWeg')?.addEventListener('click', () => { this.kiBild = null; this.kiZeichnen(); });
+    const speichern = () => kiEinstellungenSpeichern({ schluessel: $('#kiSchluessel').value.trim(), modell: $('#kiModell').value, gruendlich: $('#kiGruendlich').checked });
+    ['kiSchluessel', 'kiModell', 'kiGruendlich'].forEach(id => $('#' + id).addEventListener('change', () => { speichern(); this.kiZeichnen(); }));
+    $('#kiSchluesselWeg')?.addEventListener('click', () => { kiEinstellungenSpeichern({ ...kiEinstellungen(), schluessel: '' }); this.kiZeichnen(); });
+  }
+
+  kiBildLaden(datei) {
+    if (!datei) return;
+    if (datei.size > 4.5 * 1024 * 1024) { this.toast('Bild ist zu groß (max. 4,5 MB).'); return; }
+    const leser = new FileReader();
+    leser.onload = () => {
+      const [kopf, daten] = String(leser.result).split(',');
+      this.kiBild = { name: datei.name, typ: kopf.match(/data:([^;]+)/)[1], daten };
+      this.kiZeichnen();
+    };
+    leser.readAsDataURL(datei);
+  }
+
+  async kiSenden() {
+    const text = $('#kiText')?.value.trim();
+    if (!text || this.kiLaeuft) return;
+    const e = kiEinstellungen();
+    if (!e.schluessel) { this.toast('Bitte zuerst den API-Schlüssel in den Einstellungen eintragen.'); return; }
+    const eintrag = { frage: text, bildName: this.kiBild?.name };
+    this.kiVerlauf.push(eintrag);
+    const abbruch = new AbortController();
+    this.kiLaeuft = abbruch;
+    const bild = this.kiBild; this.kiBild = null;
+    this.kiZeichnen();
+    try {
+      const produkte = [...KATALOG.produkte.filter(p => this.passtFilter(p)), ...RAUMELEMENTE];
+      const verlauf = this.kiVerlauf.slice(0, -1).filter(v => !v.fehler);
+      const erg = await kiAnfrage({ einstellungen: e, projekt: this.projekt, produkte, verlauf, text, bild, signal: abbruch.signal });
+      const raumVorher = JSON.stringify(this.projekt.raum.punkte);
+      const bericht = aktionenAnwenden(this.projekt, erg.aktionen, produktNachId);
+      this.auswahl.clear();
+      this.geaendert(true); this.knoepfe();
+      if (JSON.stringify(this.projekt.raum.punkte) !== raumVorher) this.plan.einpassen();
+      const teile = [];
+      if (bericht.raum) teile.push('Raum angepasst');
+      if (bericht.neu) teile.push(`${bericht.neu} hinzugefügt`);
+      if (bericht.geaendert) teile.push(`${bericht.geaendert} geändert`);
+      if (bericht.entfernt) teile.push(`${bericht.entfernt} entfernt`);
+      if (this.konflikte.size) teile.push(`${this.konflikte.size} Kollision(en) – rot markiert`);
+      if (bericht.uebersprungen.length) teile.push(`${bericht.uebersprungen.length} Schritt(e) übersprungen`);
+      eintrag.antwort = erg.erklaerung;
+      eintrag.info = (teile.join(' · ') || 'Keine Änderungen') + ` · ${erg.modell}`;
+    } catch (err) {
+      eintrag.fehler = true;
+      eintrag.antwort = kiFehlertext(err);
+    } finally {
+      this.kiLaeuft = null;
+      this.kiZeichnen();
+    }
+  }
+
   // ---------- Stückliste ----------
   stueckliste() {
     const m = new Map();
@@ -929,6 +1044,18 @@ class App {
     $('#statusInfo').textContent = text || `${fmtM(r.b)} × ${fmtM(r.t)} · ${(raumFlaeche(r) / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} m² · ${raumPunkte(r).length} Ecken · ${this.projekt.items.length} Elemente`;
     this.knoepfe();
   }
+}
+
+function kiFehlertext(err) {
+  if (err?.name === 'AbortError' || /abort/i.test(err?.message || '')) return 'Abgebrochen.';
+  const st = err?.status;
+  if (st === 401) return 'Der API-Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.';
+  if (st === 403) return 'Der API-Schlüssel hat keine Berechtigung für dieses Modell.';
+  if (st === 429) return 'Zu viele Anfragen oder Guthaben aufgebraucht. Bitte kurz warten oder das Guthaben im Anthropic-Konto prüfen.';
+  if (st === 400 && /credit|balance/i.test(err.message)) return 'Das Guthaben im Anthropic-Konto reicht nicht aus.';
+  if (st >= 500) return 'Die KI ist gerade nicht erreichbar. Bitte gleich noch einmal versuchen.';
+  if (err?.name === 'APIConnectionError' || /fetch|network/i.test(err?.message || '')) return 'Keine Verbindung zur KI. Bitte Internetverbindung prüfen.';
+  return err?.message || 'Unbekannter Fehler.';
 }
 
 function masseUnsicher(p) { return !!p.masseQuelle && !/^(Herstellerangabe|Katalogangabe)$/.test(p.masseQuelle); }
