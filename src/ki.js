@@ -26,7 +26,7 @@ export async function kiServerStatus(url) {
     const r = await fetch(url.replace(/\/$/, '') + '/status', { signal: AbortSignal.timeout(5000), cache: 'no-store' });
     if (!r.ok) return { erreichbar: false };
     const d = await r.json();
-    return { erreichbar: d.dienst === 'raumplaner-ki', bereit: !!d.bereit, passwort: !!d.passwort };
+    return { erreichbar: d.dienst === 'raumplaner-ki', bereit: !!d.bereit, passwort: !!d.passwort, speicher: !!d.speicher };
   } catch { return { erreichbar: false }; }
 }
 export function kiEinstellungenSpeichern(e) { localStorage.setItem(EINSTELLUNGEN, JSON.stringify(e)); }

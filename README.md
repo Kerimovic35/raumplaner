@@ -14,17 +14,23 @@ python3 tools/katalog_abrufen.py --neu-parsen   # Maße neu auswerten + Vorschau
 ```
 Quellcode in `src/` (Vanilla JS + Three.js). Maße und Preise stammen aus dem Shop und sind ohne Gewähr. Wo der Shop keine Maße angibt, sind sie als „Richtwert“ markiert.
 
-## KI-Dienst auf dem eigenen Server (Coolify)
+## Raumplaner-Dienst auf dem eigenen Server (Coolify): KI + Team-Entwürfe
 
-Damit niemand einen eigenen Anthropic-Schlüssel eintragen muss, läuft ein kleiner KI-Dienst (`server/`) auf dem eigenen Server. Er hält den Schlüssel, lässt nur Raumplaner-Anfragen durch (gleiche Anleitung, gleiches Antwortformat, erlaubte Modelle) und begrenzt die Anzahl der Anfragen.
+Ein kleiner Dienst (`server/`) auf dem eigenen Server übernimmt zwei Aufgaben:
+
+- **KI:** Er hält den Anthropic-Schlüssel, lässt nur Raumplaner-Anfragen durch (gleiche Anleitung, gleiches Antwortformat, erlaubte Modelle) und begrenzt die Anzahl.
+- **Team-Entwürfe:** Er speichert Entwürfe zentral (SQLite in `/data`). Alle sehen dieselben Entwürfe, jeder Entwurf hat einen Link (`#entwurf=…`). Gleichzeitiges Bearbeiten wird erkannt (Kopie / Überschreiben / Neu laden). Gelöschte Entwürfe bleiben 30 Tage in der Datenbank.
 
 **In Coolify:** neue Ressource → Repository `Kerimovic35/raumplaner` → Build Pack „Dockerfile“, Base Directory `/`, Dockerfile `/server/Dockerfile`, Port `3000`, Domain `https://raumplaner-ki.menteon.de`.
+
+**Wichtig – dauerhafter Speicher:** In Coolify unter „Persistent Storage“ ein Volume mit Ziel `/data` anlegen. Ohne Volume gehen die Entwürfe bei jedem Neustart verloren.
 
 | Variable | Pflicht | Bedeutung |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | ja | Anthropic-Schlüssel (als Secret anlegen) |
 | `ERLAUBTE_URSPRUENGE` | nein | Seiten, die den Dienst nutzen dürfen, Standard `https://buero.menteon.de` |
-| `ZUGANGSPASSWORT` | nein | wenn gesetzt, fragt die App einmal pro Browser danach |
+| `ZUGANGSPASSWORT` | dringend empfohlen | schützt KI **und** Entwürfe; die App fragt einmal pro Browser danach. Ohne Passwort kann jeder mit der Adresse Entwürfe lesen und löschen |
+| `MAX_ENTWUERFE` | nein | Höchstzahl gespeicherter Entwürfe, Standard 2000 |
 | `TAGESLIMIT` | nein | max. Anfragen pro Tag, Standard 300 |
 | `STUNDENLIMIT_PRO_IP` | nein | max. Anfragen pro Stunde und IP, Standard 40 |
 

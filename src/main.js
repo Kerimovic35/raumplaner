@@ -2,6 +2,7 @@
 import { Plan2D, fmtM, fmtCm } from './plan2d.js';
 import { Ansicht3D } from './ansicht3d.js';
 import { kiAnfrage, aktionenAnwenden, kiEinstellungen, kiEinstellungenSpeichern, kiServerStatus, MODELLE, KI_SERVER_STANDARD } from './ki.js';
+import { entwuerfe, reineDaten, entwurfsLink, entwurfAusLink } from './entwuerfe.js';
 import { palettenFuer, BOEDEN, WAENDE } from './farben.js';
 import {
   RAUMELEMENTE, WANDFORMEN, STAPELBAR, ABLAGE, raumPunkte, raumFlaeche, raumNormalisieren, imRaum, ecken, aufsetzen, schwerkraft, rechteck, neuesProjekt, itemAusProdukt, Verlauf, neueUid, konflikte, huelle, ueberlappen,
@@ -53,8 +54,11 @@ class App {
     this.d3 = new Ansicht3D($('#ansicht3d'), this);
     this.uiBinden();
     this.kiVerlauf = []; this.kiBild = null; this.kiLaeuft = null;
+    this.ungespeichert = false;
     this.katalogZeichnen();
     this.alles();
+    this.serverPruefen().then(() => { const id = entwurfAusLink(); if (id && id !== this.projekt.server?.id) this.serverOeffnen(id); });
+    window.addEventListener('hashchange', () => { const id = entwurfAusLink(); if (id && id !== this.projekt.server?.id) this.serverOeffnen(id); });
   }
 
   // ---------- Zustand ----------
@@ -63,6 +67,7 @@ class App {
     this.plan.zeichnen();
     if (this.ansicht !== '2d') this.d3Planen();
     if (dauerhaft) {
+      if (!this.ungespeichert) { this.ungespeichert = true; this.knoepfe(); }
       this.verlauf.merken(this.projekt);
       autoSpeichern(this.projekt);
       this.panelZeichnen();
@@ -116,6 +121,15 @@ class App {
   gewaehlt() { return this.projekt.items.filter(i => this.auswahl.has(i.uid)); }
 
   knoepfe() {
+    const sp = document.querySelector('[data-cmd=speichern]');
+    if (sp) {
+      const team = this.serverBereit?.();
+      sp.textContent = this.ungespeichert ? 'Speichern •' : 'Speichern';
+      sp.classList.toggle('ungespeichert', !!this.ungespeichert);
+      sp.title = team ? 'Für das Team auf dem Server speichern (Strg+S)' : 'Server nicht erreichbar – speichert im Browser (Strg+S)';
+    }
+    const ort = $('#speicherOrt');
+    if (ort) ort.textContent = this.projekt.server ? '☁ Team-Entwurf' : (this.serverBereit?.() ? 'nicht gespeichert' : 'nur im Browser');
     document.querySelector('[data-cmd=zurueck]').disabled = !this.verlauf.kannZurueck();
     document.querySelector('[data-cmd=vor]').disabled = !this.verlauf.kannVor();
   }
@@ -215,6 +229,7 @@ class App {
   rueckgaengig(vor = false) {
     const p = vor ? this.verlauf.vor() : this.verlauf.zurueck();
     if (!p) return;
+    p.server = this.projekt.server; // Verknüpfung zum Server-Entwurf nicht zurückdrehen
     this.projekt = p;
     this.auswahl = new Set([...this.auswahl].filter(u => p.items.some(i => i.uid === u)));
     const plan = this.plan.eingepasst; this.konflikte = konflikte(p);
@@ -323,7 +338,8 @@ class App {
     const m = {
       neu: () => this.dialogNeu(),
       oeffnen: () => this.dialogOeffnen(),
-      speichern: () => { projektSpeichern(this.projekt); this.toast(`„${this.projekt.name}“ im Browser gespeichert`); },
+      speichern: () => this.speichern(),
+      teilen: () => this.teilen(),
       zurueck: () => this.rueckgaengig(false),
       vor: () => this.rueckgaengig(true),
       exportmenue: () => { const l = document.querySelector('.menue-liste'); l.hidden = !l.hidden; },
@@ -913,18 +929,19 @@ class App {
   }
 
   // ---------- Export ----------
-  planBild() {
+  planBild(W = 1800, typ = 'image/png', qualitaet) {
     const p = this.plan, alt = { skala: p.skala, ox: p.ox, oy: p.oy, w: p.w, h: p.h, dpr: p.dpr, cv: p.cv, ctx: p.ctx, hover: p.hover };
     const cv = document.createElement('canvas');
     const { b, t } = this.projekt.raum;
-    const W = 1800, H = Math.round(W * (t + 1200) / (b + 1200));
+    const H = Math.round(W * (t + 1200) / (b + 1200));
     cv.width = W; cv.height = H;
     Object.assign(p, { cv, ctx: cv.getContext('2d'), w: W, h: H, dpr: 1, hover: null });
     const auswahl = this.auswahl; this.auswahl = new Set();
-    p.skala = Math.min((W - 160) / (b + 300), (H - 160) / (t + 300));
+    const rand = Math.round(W * 0.09);
+    p.skala = Math.min((W - rand) / (b + 300), (H - rand) / (t + 300));
     p.ox = (W - b * p.skala) / 2; p.oy = (H - t * p.skala) / 2;
     p.zeichnen();
-    const url = cv.toDataURL('image/png');
+    const url = cv.toDataURL(typ, qualitaet);
     this.auswahl = auswahl; Object.assign(p, alt); p.zeichnen();
     return url;
   }
@@ -965,7 +982,8 @@ class App {
     datei.text().then(txt => {
       const p = JSON.parse(txt);
       if (!p.raum || !Array.isArray(p.items)) throw new Error('Keine Raumplaner-Datei');
-      this.projekt = p; this.auswahl.clear(); this.verlauf.merken(p); this.alles(); autoSpeichern(p);
+      delete p.server;
+      this.projektLaden(p); this.ungespeichert = true; this.knoepfe();
       this.toast(`„${p.name}“ geladen`);
     }).catch(e => this.toast('Datei konnte nicht gelesen werden: ' + e.message));
     $('#dateiwahl').value = '';
@@ -1000,7 +1018,9 @@ class App {
       const f = new FormData(d.querySelector('form'));
       const b = Math.round(+f.get('b') * 1000), t = Math.round(+f.get('t') * 1000);
       const p = neuesProjekt(f.get('name'), b, t, Math.round(+f.get('h') * 1000), raumFormPunkte(f.get('form'), b, t));
-      this.projekt = p; this.auswahl.clear();
+      if (this.ungespeichert && !confirm('Der aktuelle Raum hat ungespeicherte Änderungen. Trotzdem neu anfangen?')) return;
+      history.replaceState(null, '', location.pathname);
+      this.projekt = p; this.auswahl.clear(); this.ungespeichert = false;
       this.vorlage(f.get('vorlage'));
       this.verlauf = new Verlauf(); this.verlauf.merken(this.projekt);
       this.alles(); autoSpeichern(this.projekt);
@@ -1049,30 +1069,189 @@ class App {
     // Container sind unter dem Tisch – keine Kollisionsprüfung nötig
   }
 
-  dialogOeffnen() {
+  // ---------- Team-Entwürfe auf dem Server ----------
+  async serverPruefen() {
+    this.serverStatus = await kiServerStatus(kiEinstellungen().server);
+    this.knoepfe();
+    return this.serverStatus;
+  }
+  serverBereit() { return !!(this.serverStatus?.erreichbar && this.serverStatus.speicher); }
+
+  projektLaden(p) {
+    this.projekt = p; this.auswahl.clear();
+    this.verlauf = new Verlauf(); this.verlauf.merken(this.projekt);
+    this.ungespeichert = false;
+    this.alles(); autoSpeichern(this.projekt); this.knoepfe();
+  }
+
+  async speichern(erzwingen = false, alsKopie = false) {
+    if (!this.serverBereit()) await this.serverPruefen();
+    if (!this.serverBereit()) {
+      projektSpeichern(this.projekt); this.ungespeichert = false; this.knoepfe();
+      this.toast(`Server nicht erreichbar – „${this.projekt.name}“ nur in diesem Browser gespeichert`);
+      return false;
+    }
+    const daten = reineDaten(this.projekt), vorschau = this.planBild(480, 'image/jpeg', 0.75);
+    const link = this.projekt.server;
+    try {
+      const erg = link && !alsKopie
+        ? await entwuerfe.speichern(link.id, link.version, this.projekt.name, daten, vorschau, erzwingen)
+        : await entwuerfe.anlegen(alsKopie ? `${this.projekt.name} (Kopie)` : this.projekt.name, daten, vorschau);
+      if (alsKopie) { this.projekt.name = erg.name; $('#projektname').value = erg.name; }
+      this.projekt.server = { id: erg.id, version: erg.version };
+      history.replaceState(null, '', '#entwurf=' + erg.id);
+      this.ungespeichert = false; autoSpeichern(this.projekt); this.knoepfe();
+      this.toast(`„${erg.name}“ für das Team gespeichert`);
+      return true;
+    } catch (e) {
+      this.serverFehler(e, () => this.speichern(erzwingen, alsKopie));
+      return false;
+    }
+  }
+
+  async serverOeffnen(id) {
+    if (this.ungespeichert && this.projekt.server?.id !== id && !confirm('Der aktuelle Raum hat ungespeicherte Änderungen. Trotzdem den anderen Entwurf öffnen?')) return;
+    try {
+      const e = await entwuerfe.laden(id);
+      this.projektLaden({ ...e.daten, name: e.name, server: { id: e.id, version: e.version } });
+      history.replaceState(null, '', '#entwurf=' + e.id);
+      this.toast(`„${e.name}“ geöffnet`);
+    } catch (e) {
+      this.serverFehler(e, () => this.serverOeffnen(id));
+    }
+  }
+
+  async teilen() {
+    if (!this.projekt.server || this.ungespeichert) { if (!(await this.speichern())) return; }
+    if (!this.projekt.server) return;
+    const link = entwurfsLink(this.projekt.server.id);
+    try { await navigator.clipboard.writeText(link); this.toast('Link kopiert – wer ihn öffnet, sieht diesen Entwurf'); }
+    catch { prompt('Link zum Entwurf:', link); }
+  }
+
+  serverFehler(e, wiederholen) {
+    if (e.status === 401) { this.dialogPasswort(wiederholen); return; }
+    if (e.status === 409) { this.dialogKonflikt(e.aktuell); return; }
+    if (e.status === 404 && this.projekt.server) {
+      delete this.projekt.server; history.replaceState(null, '', location.pathname); this.knoepfe();
+      this.toast('Dieser Entwurf existiert auf dem Server nicht mehr. Beim nächsten Speichern wird er neu angelegt.');
+      return;
+    }
+    if (e.status === 0) {
+      projektSpeichern(this.projekt);
+      this.toast('Server nicht erreichbar – vorerst nur in diesem Browser gespeichert');
+      return;
+    }
+    this.toast(e.message);
+  }
+
+  dialogPasswort(wiederholen) {
     const d = $('#dialog');
-    const alle = Object.values(alleProjekte()).sort((a, b) => (b.geaendert || '').localeCompare(a.geaendert || ''));
     d.innerHTML = `<form method="dialog" class="dlg">
-      <h2>Gespeicherte Räume</h2>
-      ${alle.length ? `<ul class="projektliste">${alle.map(p => `<li>
-        <button value="${esc(p.name)}" class="projekt-oeffnen"><strong>${esc(p.name)}</strong>
-        <small>${fmtM(p.raum.b)} × ${fmtM(p.raum.t)} · ${p.items.length} Elemente · ${new Date(p.geaendert).toLocaleString('de-DE')}</small></button>
-        <button type="button" class="gefahr klein" data-loeschen="${esc(p.name)}" aria-label="Löschen">Löschen</button></li>`).join('')}</ul>`
-        : '<p class="leer">Noch nichts gespeichert. „Speichern“ legt den aktuellen Raum im Browser ab.</p>'}
-      <p class="hinweis">Räume werden nur in diesem Browser gespeichert. Für Sicherungen oder zum Weitergeben: Export → Projektdatei.</p>
+      <h2>Zugangspasswort</h2>
+      <p class="hinweis">Der Raumplaner-Server ist geschützt. Das Passwort bekommen Sie von Ihrem Administrator; es wird in diesem Browser gespeichert.</p>
+      <label>Passwort<input type="password" name="pw" required autocomplete="current-password"></label>
+      <div class="knopfreihe rechts"><button value="abbrechen" formnovalidate>Abbrechen</button><button value="ok" class="primaer">Weiter</button></div>
+    </form>`;
+    d.showModal();
+    d.onclose = () => {
+      if (d.returnValue !== 'ok') return;
+      kiEinstellungenSpeichern({ ...kiEinstellungen(), passwort: new FormData(d.querySelector('form')).get('pw') });
+      wiederholen?.();
+    };
+  }
+
+  dialogKonflikt(aktuell) {
+    const d = $('#dialog');
+    d.innerHTML = `<form method="dialog" class="dlg">
+      <h2>Entwurf wurde inzwischen geändert</h2>
+      <p>Jemand hat „${esc(aktuell?.name || this.projekt.name)}“ ${aktuell?.geaendert ? 'am ' + esc(new Date(aktuell.geaendert).toLocaleString('de-DE')) : ''} auf dem Server gespeichert, nachdem Sie ihn geöffnet haben.</p>
+      <div class="konflikt-wahl">
+        <button value="kopie" class="primaer">Meine Fassung als Kopie speichern</button>
+        <button value="ueberschreiben">Meine Fassung speichern (überschreibt die andere)</button>
+        <button value="laden">Neueste Fassung laden (meine Änderungen verwerfen)</button>
+        <button value="">Abbrechen</button>
+      </div>
+    </form>`;
+    d.showModal();
+    d.onclose = () => {
+      const w = d.returnValue;
+      if (w === 'kopie') this.speichern(false, true);
+      if (w === 'ueberschreiben') this.speichern(true);
+      if (w === 'laden') { this.ungespeichert = false; this.serverOeffnen(this.projekt.server.id); }
+    };
+  }
+
+  async dialogOeffnen() {
+    const d = $('#dialog');
+    const lokal = Object.values(alleProjekte()).sort((a, b) => (b.geaendert || '').localeCompare(a.geaendert || ''));
+    d.innerHTML = `<form method="dialog" class="dlg dlg-breit">
+      <h2>Entwürfe öffnen</h2>
+      <h3 class="dlg-titel">Team-Entwürfe <small>auf dem Server, für alle sichtbar</small></h3>
+      <div id="serverListe" class="entwurf-raster"><p class="leer">Lade …</p></div>
+      ${lokal.length ? `<details class="lokal-liste"><summary>Nur in diesem Browser gespeichert (${lokal.length})</summary>
+        <ul class="projektliste">${lokal.map(p => `<li>
+          <button value="lokal:${esc(p.name)}" class="projekt-oeffnen"><strong>${esc(p.name)}</strong>
+          <small>${fmtM(p.raum.b)} × ${fmtM(p.raum.t)} · ${p.items.length} Elemente · ${new Date(p.geaendert).toLocaleString('de-DE')}</small></button>
+          <button type="button" class="klein" data-hochladen="${esc(p.name)}">Ins Team hochladen</button>
+          <button type="button" class="gefahr klein" data-loeschen="${esc(p.name)}" aria-label="Löschen">Löschen</button></li>`).join('')}</ul>
+      </details>` : ''}
       <div class="knopfreihe rechts"><button value="">Schließen</button></div>
     </form>`;
     d.showModal();
     d.querySelectorAll('[data-loeschen]').forEach(b => b.addEventListener('click', () => {
-      if (confirm(`„${b.dataset.loeschen}“ löschen?`)) { projektLoeschen(b.dataset.loeschen); d.close(); this.dialogOeffnen(); }
+      if (confirm(`„${b.dataset.loeschen}“ aus diesem Browser löschen?`)) { projektLoeschen(b.dataset.loeschen); d.close(); this.dialogOeffnen(); }
+    }));
+    d.querySelectorAll('[data-hochladen]').forEach(b => b.addEventListener('click', async () => {
+      const p = alleProjekte()[b.dataset.hochladen];
+      try { await entwuerfe.anlegen(p.name, reineDaten(p), null); this.toast(`„${p.name}“ ins Team hochgeladen`); d.close(); this.dialogOeffnen(); }
+      catch (e) { this.serverFehler(e, () => b.click()); }
     }));
     d.onclose = () => {
-      const p = alleProjekte()[d.returnValue];
-      if (!p) return;
-      this.projekt = JSON.parse(JSON.stringify(p)); this.auswahl.clear();
-      this.verlauf = new Verlauf(); this.verlauf.merken(this.projekt);
-      this.alles(); autoSpeichern(this.projekt);
+      const w = d.returnValue || '';
+      if (w.startsWith('server:')) this.serverOeffnen(w.slice(7));
+      if (w.startsWith('lokal:')) {
+        const p = alleProjekte()[w.slice(6)];
+        if (p) { delete p.server; this.projektLaden(JSON.parse(JSON.stringify(p))); history.replaceState(null, '', location.pathname); }
+      }
     };
+    // Server-Liste nachladen
+    const box = d.querySelector('#serverListe');
+    if (!this.serverBereit()) await this.serverPruefen();
+    if (!this.serverBereit()) {
+      box.innerHTML = `<p class="hinweis warn">Der Raumplaner-Server (${esc(kiEinstellungen().server)}) ist nicht erreichbar oder hat keinen Speicher. Team-Entwürfe sind gerade nicht verfügbar.</p>`;
+      return;
+    }
+    try {
+      const liste = await entwuerfe.liste();
+      box.innerHTML = liste.length ? liste.map(e => `
+        <div class="entwurf-karte ${e.id === this.projekt.server?.id ? 'aktiv' : ''}">
+          <button value="server:${esc(e.id)}" class="entwurf-bild" aria-label="${esc(e.name)} öffnen">
+            ${e.vorschau ? `<img src="${esc(e.vorschau)}" alt="">` : '<span>kein Vorschaubild</span>'}
+          </button>
+          <div class="entwurf-text"><strong>${esc(e.name)}</strong>
+            <small>${(e.flaeche || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 })} m² · ${e.elemente} Elemente<br>geändert ${esc(new Date(e.geaendert).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }))}</small></div>
+          <div class="entwurf-knoepfe">
+            <button type="button" class="klein" data-link="${esc(e.id)}">Link</button>
+            <button type="button" class="klein gefahr" data-weg="${esc(e.id)}" data-name="${esc(e.name)}">Löschen</button>
+          </div>
+        </div>`).join('') : '<p class="leer">Noch keine Team-Entwürfe. „Speichern“ legt den aktuellen Raum auf dem Server ab.</p>';
+      box.querySelectorAll('[data-link]').forEach(b => b.addEventListener('click', async () => {
+        const link = entwurfsLink(b.dataset.link);
+        try { await navigator.clipboard.writeText(link); this.toast('Link kopiert'); } catch { prompt('Link zum Entwurf:', link); }
+      }));
+      box.querySelectorAll('[data-weg]').forEach(b => b.addEventListener('click', async () => {
+        if (!confirm(`„${b.dataset.name}“ für alle löschen?`)) return;
+        try {
+          await entwuerfe.loeschen(b.dataset.weg);
+          if (this.projekt.server?.id === b.dataset.weg) { delete this.projekt.server; history.replaceState(null, '', location.pathname); this.knoepfe(); }
+          d.close(); this.dialogOeffnen();
+        } catch (e) { this.serverFehler(e); }
+      }));
+    } catch (e) {
+      if (e.status === 401) { d.close(); this.dialogPasswort(() => this.dialogOeffnen()); return; }
+      box.innerHTML = `<p class="hinweis warn">${esc(e.message)}</p>`;
+    }
   }
 
   toast(text) {
